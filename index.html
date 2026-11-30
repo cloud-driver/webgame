@@ -2,7 +2,7 @@
 <html lang="zh-Hant">
 <head>
   <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
   <title>WebGPU Craft — 3D 方塊沙盒遊戲</title>
   <link rel="stylesheet" href="style.css" />
 </head>
@@ -32,6 +32,33 @@
     <div id="block-label">草地</div>
     <div id="hotbar"></div>
     <div class="hotbar-hint"><b>E</b> 圖鑑 · <b>F</b> 飛行 · <b>V</b> 傳送村莊 · <b>T</b> 時段 · <b>M</b> 地圖 · <b>Z</b> 望遠鏡</div>
+  </div>
+
+  <!-- Mobile Touch Controls (shown on touch devices while playing) -->
+  <div id="touch-controls" aria-hidden="true">
+    <div class="touch-top-bar">
+      <button id="btn-touch-menu" class="touch-pill" title="選單">☰ 選單</button>
+      <button id="btn-touch-inv" class="touch-pill" title="方塊圖鑑">🎒 圖鑑</button>
+      <button id="btn-touch-fly" class="touch-pill" title="切換飛行">🕊️ 飛行</button>
+      <button id="btn-touch-village" class="touch-pill" title="傳送村莊">🏘️ 村莊</button>
+      <button id="btn-touch-map" class="touch-pill" title="切換小地圖">🗺️ 地圖</button>
+      <button id="btn-touch-zoom" class="touch-pill" title="望遠鏡">🔭 縮放</button>
+    </div>
+
+    <div id="touch-joystick" class="touch-joystick">
+      <div id="touch-joystick-knob" class="touch-joystick-knob"></div>
+    </div>
+
+    <div class="touch-actions">
+      <div class="touch-action-row">
+        <button id="btn-touch-break" class="touch-btn touch-btn-break">⛏️ 破壞</button>
+        <button id="btn-touch-place" class="touch-btn touch-btn-place">🧱 放置</button>
+      </div>
+      <div class="touch-action-row">
+        <button id="btn-touch-descend" class="touch-btn touch-btn-sub">⚡ 衝刺</button>
+        <button id="btn-touch-jump" class="touch-btn touch-btn-jump">⬆ 跳躍</button>
+      </div>
+    </div>
   </div>
 
   <!-- Creative Block Palette Modal (E key) -->

@@ -34,8 +34,9 @@ function createHighlightCubeLines() {
 }
 
 export class WebGPURenderer {
-  constructor(canvas) {
+  constructor(canvas, options = {}) {
     this.canvas = canvas;
+    this.maxDpr = options.maxDpr ?? 2;
     this.device = null;
     this.context = null;
     this.format = null;
@@ -398,7 +399,7 @@ export class WebGPURenderer {
   }
 
   resize() {
-    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const dpr = Math.min(window.devicePixelRatio || 1, this.maxDpr);
     const width = Math.max(1, Math.floor(this.canvas.clientWidth * dpr));
     const height = Math.max(1, Math.floor(this.canvas.clientHeight * dpr));
     if (this.canvas.width === width && this.canvas.height === height && this.depthTexture) {

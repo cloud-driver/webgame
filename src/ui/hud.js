@@ -180,9 +180,18 @@ export class HUD {
     this.elInvModal.classList.toggle('hidden', !open);
   }
 
-  toggleDebug() {
-    this.debugVisible = !this.debugVisible;
+  setDebugVisible(visible) {
+    this.debugVisible = !!visible;
     this.elDebugHud.classList.toggle('hidden', !this.debugVisible);
+  }
+
+  toggleDebug() {
+    this.setDebugVisible(!this.debugVisible);
+  }
+
+  setRenderDistanceDisplay(v) {
+    if (this.elOptRd) this.elOptRd.value = String(v);
+    if (this.elValRd) this.elValRd.textContent = String(v);
   }
 
   showToast(message, durationMs = 1600) {

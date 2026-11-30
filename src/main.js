@@ -13,6 +13,7 @@ import { Player } from './player/player.js';
 import { SoundEngine } from './audio/sound.js';
 import { HUD } from './ui/hud.js';
 import { Minimap } from './ui/minimap.js';
+import { TouchControls, detectTouchDevice } from './ui/touchControls.js';
 
 function lerp3(a, b, t) {
   return [
@@ -59,8 +60,10 @@ async function main() {
   // 1. Build procedural pixel-art texture atlas
   const atlasCanvas = createTextureAtlas();
 
-  // 2. Initialize WebGPU renderer
-  const renderer = new WebGPURenderer(canvas);
+  const isMobile = detectTouchDevice();
+
+  // 2. Initialize WebGPU renderer (cap DPR on mobile for smoother framerate)
+  const renderer = new WebGPURenderer(canvas, { maxDpr: isMobile ? 1.5 : 2 });
   try {
     await renderer.init(atlasCanvas);
   } catch (err) {
@@ -82,7 +85,7 @@ async function main() {
   const minimap = new Minimap();
 
   const settings = {
-    renderDistance: 5,
+    renderDistance: isMobile ? 4 : 5,
     fovDeg: 75,
     timeSpeed: 1,
   };
@@ -132,12 +135,25 @@ async function main() {
     hud.showToast(`已生成新世界 · 種子碼：${world.seed}`);
   };
 
+  let touchControls = null;
+
+  const setPlayingState = (playing) => {
+    isPlaying = playing;
+    touchControls?.setPlaying(playing);
+    if (!playing) {
+      holdingBreak = false;
+      zooming = false;
+      touchControls?.setZoomActive(false);
+    }
+  };
+
   const requestLock = () => {
     sound.ensureContext();
     hasStarted = true;
-    isPlaying = true;
+    setPlayingState(true);
     hud.setMenuVisible(false, true);
     hud.setInventoryOpen(false);
+    if (touchControls?.isTouch) return;
     try {
       const res = canvas.requestPointerLock?.();
       if (res && typeof res.catch === 'function') {
@@ -182,6 +198,8 @@ async function main() {
     },
   });
   hud.setSeedDisplay(world.seed);
+  hud.setRenderDistanceDisplay(settings.renderDistance);
+  if (isMobile) hud.setDebugVisible(false);
 
   viewModel = new ViewModel(hud.getSelectedBlock());
   renderer.uploadHandMesh(buildHandMesh(viewModel.displayedBlockId));
@@ -203,11 +221,11 @@ async function main() {
     isLocked = document.pointerLockElement === canvas;
     if (isLocked) {
       hasStarted = true;
-      isPlaying = true;
+      setPlayingState(true);
       hud.setMenuVisible(false, true);
       hud.setInventoryOpen(false);
     } else {
-      isPlaying = false;
+      setPlayingState(false);
       player.clearInput();
       if (!hud.inventoryOpen) {
         hud.setMenuVisible(true, hasStarted);
@@ -224,7 +242,7 @@ async function main() {
     }
 
     if (e.code === 'Escape' && isPlaying && !isLocked) {
-      isPlaying = false;
+      setPlayingState(false);
       player.clearInput();
       hud.setMenuVisible(true, hasStarted);
       return;
@@ -236,7 +254,8 @@ async function main() {
         hud.setInventoryOpen(false);
         requestLock();
       } else if (isPlaying) {
-        isPlaying = false;
+        setPlayingState(false);
+        player.clearInput();
         hud.setInventoryOpen(true);
         document.exitPointerLock?.();
       }
@@ -395,9 +414,134 @@ async function main() {
     }
   };
 
-  // Block break / place / pick / TNT ignition
+  const tryPlaceBlock = () => {
+    const hit = player.raycast(world, 7.0);
+    if (!hit) return;
+
+    // Right-clicking / tapping Place on an existing TNT block ignites it!
+    if (hit.blockId === BLOCK.TNT) {
+      world.setBlock(hit.x, hit.y, hit.z, BLOCK.AIR);
+      entities.igniteTNT(hit.x, hit.y, hit.z);
+      viewModel.triggerSwing('place');
+      sound.playFuse();
+      hud.showToast('💥 TNT 已點燃！快退後！');
+      remeshDirtyChunksImmediate();
+      return;
+    }
+
+    const px = hit.x + hit.nx;
+    const py = hit.y + hit.ny;
+    const pz = hit.z + hit.nz;
+    const placeId = hud.getSelectedBlock();
+    const def = BLOCK_DEFS[placeId];
+    if (def && (!def.solid || !player.intersectsBlock(px, py, pz))) {
+      if (world.setBlock(px, py, pz, placeId)) {
+        viewModel.triggerSwing('place');
+        particles.spawnBlockPlace(px, py, pz, placeId);
+        sound.playPlace(def.sound || 'stone');
+        remeshDirtyChunksImmediate();
+      }
+    }
+  };
+
+  touchControls = new TouchControls(canvas, {
+    onMove: (rx, fy) => {
+      player.setTouchMove(rx, fy);
+    },
+    onLook: (dx, dy) => {
+      if (!isPlaying) return;
+      player.onMouseMove(dx, dy, 0.0042);
+      viewModel.addLookSway(dx, dy);
+    },
+    onBreakStart: () => {
+      if (!isPlaying) return;
+      holdingBreak = true;
+      breakCooldown = 0.25;
+      tryBreakBlock();
+    },
+    onBreakEnd: () => {
+      holdingBreak = false;
+    },
+    onPlace: () => {
+      if (!isPlaying) return;
+      tryPlaceBlock();
+    },
+    onJumpStart: () => {
+      if (!isPlaying) return;
+      const wasFlying = player.flying;
+      player.onKeyDown('Space');
+      if (player.flying !== wasFlying) {
+        touchControls.setFlyActive(player.flying);
+        hud.showToast(player.flying ? '已開啟飛行模式' : '已關閉飛行模式');
+      }
+    },
+    onJumpEnd: () => {
+      player.onKeyUp('Space');
+    },
+    onDescendStart: () => {
+      if (!isPlaying) return;
+      if (player.flying) {
+        player.onKeyDown('KeyC');
+      } else {
+        player.onKeyDown('ShiftLeft');
+      }
+    },
+    onDescendEnd: () => {
+      player.onKeyUp('KeyC');
+      player.onKeyUp('ShiftLeft');
+    },
+    onOpenMenu: () => {
+      if (!isPlaying) return;
+      setPlayingState(false);
+      player.clearInput();
+      hud.setMenuVisible(true, hasStarted);
+    },
+    onOpenInventory: () => {
+      if (!isPlaying) return;
+      setPlayingState(false);
+      player.clearInput();
+      hud.setInventoryOpen(true);
+    },
+    onToggleFly: () => {
+      if (!isPlaying) return;
+      player.flying = !player.flying;
+      player.vel[1] = 0;
+      touchControls.setFlyActive(player.flying);
+      hud.showToast(player.flying ? '已開啟飛行模式' : '已關閉飛行模式');
+    },
+    onToggleMap: () => {
+      if (!isPlaying) return;
+      const shown = minimap.toggle();
+      touchControls.setMapActive(shown);
+      hud.showToast(shown ? '已顯示小地圖' : '已隱藏小地圖');
+    },
+    onToggleZoom: () => {
+      if (!isPlaying) return;
+      zooming = !zooming;
+      touchControls.setZoomActive(zooming);
+    },
+    onTeleportVillage: () => {
+      if (!isPlaying) return;
+      const village = world.getNearestVillage(player.pos[0], player.pos[2]);
+      if (village) {
+        const tx = village.x + 4.5;
+        const tz = village.z + 4.5;
+        const ty = Math.max(village.y, world.getTerrainHeight(Math.floor(tx), Math.floor(tz))) + 2.5;
+        player.pos = [tx, ty, tz];
+        player.vel = [0, 0, 0];
+        world.updateLoadedChunks(tx, tz, 3, 64);
+        remeshDirtyChunksImmediate();
+        entities.spawnVillagersAt(world, village);
+        hud.showToast(`🏘️ 已傳送至附近村莊 (${village.x}, ${village.z})`);
+      }
+    },
+  });
+  touchControls.setMapActive(true);
+  touchControls.setFlyActive(false);
+
+  // Block break / place / pick / TNT ignition (ignore synthetic mouse events on touch devices)
   canvas.addEventListener('mousedown', (e) => {
-    if (!isPlaying) return;
+    if (!isPlaying || touchControls?.isTouch) return;
     if (!isLocked && e.button === 0) {
       draggingLook = true;
     }
@@ -408,34 +552,7 @@ async function main() {
       breakCooldown = 0.25;
       tryBreakBlock();
     } else if (e.button === 2) {
-      const hit = player.raycast(world, 7.0);
-      if (!hit) return;
-
-      // Right-clicking an existing TNT block ignites it!
-      if (hit.blockId === BLOCK.TNT) {
-        world.setBlock(hit.x, hit.y, hit.z, BLOCK.AIR);
-        entities.igniteTNT(hit.x, hit.y, hit.z);
-        viewModel.triggerSwing('place');
-        sound.playFuse();
-        hud.showToast('💥 TNT 已點燃！快退後！');
-        remeshDirtyChunksImmediate();
-        return;
-      }
-
-      // Place block
-      const px = hit.x + hit.nx;
-      const py = hit.y + hit.ny;
-      const pz = hit.z + hit.nz;
-      const placeId = hud.getSelectedBlock();
-      const def = BLOCK_DEFS[placeId];
-      if (def && (!def.solid || !player.intersectsBlock(px, py, pz))) {
-        if (world.setBlock(px, py, pz, placeId)) {
-          viewModel.triggerSwing('place');
-          particles.spawnBlockPlace(px, py, pz, placeId);
-          sound.playPlace(def.sound || 'stone');
-          remeshDirtyChunksImmediate();
-        }
-      }
+      tryPlaceBlock();
     } else if (e.button === 1) {
       e.preventDefault();
       const hit = player.raycast(world, 7.0);

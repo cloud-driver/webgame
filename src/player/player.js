@@ -22,6 +22,7 @@ export class Player {
     this.flying = false;
     this.sprinting = false;
     this.keys = new Set();
+    this.touchMove = [0, 0]; // [right, forward], each in [-1, 1]
     this.lastSpaceTime = 0;
     this.stepTimer = 0;
     this.bobPhase = 0;
@@ -66,8 +67,15 @@ export class Player {
     this.keys.delete(code);
   }
 
+  setTouchMove(right, forward) {
+    this.touchMove[0] = right;
+    this.touchMove[1] = forward;
+  }
+
   clearInput() {
     this.keys.clear();
+    this.touchMove[0] = 0;
+    this.touchMove[1] = 0;
   }
 
   onMouseMove(dx, dy, sensitivity = 0.0022) {
@@ -124,16 +132,16 @@ export class Player {
       if (particles) particles.spawnWaterSplash(this.pos[0], this.pos[1] + 0.35, this.pos[2], this.inWater ? 16 : 8);
     }
 
-    // Horizontal movement input
-    let moveF = 0;
-    let moveR = 0;
+    // Horizontal movement input (keyboard + virtual joystick)
+    let moveF = this.touchMove[1];
+    let moveR = this.touchMove[0];
     if (this.keys.has('KeyW')) moveF += 1;
     if (this.keys.has('KeyS')) moveF -= 1;
     if (this.keys.has('KeyD')) moveR += 1;
     if (this.keys.has('KeyA')) moveR -= 1;
 
     const len = Math.hypot(moveF, moveR);
-    if (len > 0) {
+    if (len > 1) {
       moveF /= len;
       moveR /= len;
     }
