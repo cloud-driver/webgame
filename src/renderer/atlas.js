@@ -524,6 +524,89 @@ export function createTextureAtlas() {
     });
   }
 
+  // 38: Bed Top (classic Minecraft white pillow on top third + cozy crimson blanket)
+  {
+    const rng = makeRng(138);
+    fillTile(ctx, TEX.BED_TOP, (x, y) => {
+      const n = (rng() - 0.5) * 12;
+      if (y <= 5) {
+        // White pillow with subtle soft border
+        const edge = (x <= 1 || x >= 14 || y === 0 || y === 5) ? -16 : 0;
+        return [244 + n + edge, 244 + n + edge, 246 + n + edge, 255];
+      }
+      if (y === 6) {
+        // Folded white sheet trim
+        return [228 + n, 224 + n, 224 + n, 255];
+      }
+      // Classic red quilt with subtle woven shading
+      const fold = (x === 0 || x === 15 || y === 15) ? -22 : 0;
+      return [198 + n + fold, 36 + n * 0.4 + fold * 0.4, 38 + n * 0.4 + fold * 0.4, 255];
+    });
+  }
+
+  // 39: Bed Side (red blanket overhang + warm oak wood frame)
+  {
+    const rng = makeRng(139);
+    fillTile(ctx, TEX.BED_SIDE, (x, y) => {
+      const n = (rng() - 0.5) * 12;
+      if (y <= 6) {
+        return [186 + n, 34 + n * 0.4, 36 + n * 0.4, 255];
+      }
+      if (y <= 11) {
+        return [162 + n, 126 + n * 0.8, 76 + n * 0.6, 255];
+      }
+      return [112 + n, 82 + n * 0.7, 46 + n * 0.5, 255];
+    });
+  }
+
+  // 40: Crafting Table Top (classic 3x3 grid on warm oak wood)
+  {
+    const rng = makeRng(140);
+    fillTile(ctx, TEX.CRAFTING_TOP, (x, y) => {
+      const n = (rng() - 0.5) * 12;
+      const border = x === 0 || x === 15 || y === 0 || y === 15;
+      if (border) return [96 + n, 66 + n * 0.8, 36 + n * 0.6, 255];
+      const gridLine = (x === 5 || x === 10 || y === 5 || y === 10) && x >= 2 && x <= 13 && y >= 2 && y <= 13;
+      if (gridLine) return [64 + n * 0.5, 44 + n * 0.4, 24 + n * 0.3, 255];
+      return [178 + n, 134 + n * 0.8, 78 + n * 0.6, 255];
+    });
+  }
+
+  // 41: Crafting Table Side (wooden frame with hanging saw/hammer silhouettes)
+  {
+    const rng = makeRng(141);
+    fillTile(ctx, TEX.CRAFTING_SIDE, (x, y) => {
+      const n = (rng() - 0.5) * 12;
+      if (y <= 2) return [116 + n, 82 + n * 0.7, 46 + n * 0.5, 255];
+      if (x === 0 || x === 15 || y === 15) return [96 + n, 68 + n * 0.7, 38 + n * 0.5, 255];
+      // Hanging tools silhouette
+      const isToolMetal = (x >= 4 && x <= 6 && y >= 6 && y <= 11) || (x >= 10 && x <= 11 && y >= 5 && y <= 10);
+      if (isToolMetal) return [186 + n, 192 + n, 200 + n, 255];
+      if ((x === 5 && y >= 4 && y <= 5) || (x === 10 && y >= 11 && y <= 13)) return [126 + n, 82 + n, 44 + n, 255];
+      return [162 + n, 126 + n * 0.8, 74 + n * 0.6, 255];
+    });
+  }
+
+  // 42: Iron Material (for 3D held iron tools)
+  {
+    const rng = makeRng(142);
+    fillTile(ctx, TEX.IRON_MAT, (x, y) => {
+      const n = (rng() - 0.5) * 14;
+      const shine = (x + y < 10) ? 18 : -8;
+      return [205 + n + shine, 212 + n + shine, 220 + n + shine, 255];
+    });
+  }
+
+  // 43: Diamond Material (for 3D held diamond tools)
+  {
+    const rng = makeRng(143);
+    fillTile(ctx, TEX.DIAMOND_MAT, (x, y) => {
+      const n = (rng() - 0.5) * 14;
+      const shine = (x + y < 10) ? 24 : -6;
+      return [68 + n + shine, 226 + n + shine, 222 + n + shine, 255];
+    });
+  }
+
   return canvas;
 }
 

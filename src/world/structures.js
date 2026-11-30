@@ -5,6 +5,26 @@ import { hash2D } from '../math/noise.js';
 const VILLAGE_GRID = 128; // One potential village per 128x128 region
 
 /**
+ * Fast check whether world coordinate (wx, wz) lies within `radius` blocks of any village center.
+ * Used to prevent trees, cacti, and cave mouths from spawning inside villages!
+ */
+export function isInsideAnyVillage(world, wx, wz, seaLevel, radius = 23) {
+  const rx = Math.floor(wx / VILLAGE_GRID);
+  const rz = Math.floor(wz / VILLAGE_GRID);
+  const r2 = radius * radius;
+  for (let drz = -1; drz <= 1; drz++) {
+    for (let drx = -1; drx <= 1; drx++) {
+      const v = getVillageInRegion(world, rx + drx, rz + drz, seaLevel);
+      if (!v) continue;
+      const dx = wx - v.x;
+      const dz = wz - v.z;
+      if (dx * dx + dz * dz <= r2) return true;
+    }
+  }
+  return false;
+}
+
+/**
  * Deterministically computes the village (if any) in region (rx, rz).
  * Region (0, 0) ALWAYS generates a scenic starter village ~28-38 blocks from origin so players can discover it easily!
  */
@@ -136,9 +156,20 @@ function stampHouse(world, chunk, baseX, baseZ, cx, cy, cz, isLibrary = false) {
   const wallMat = isLibrary ? BLOCK.BRICKS : BLOCK.OAK_PLANKS;
   const pillarMat = isLibrary ? BLOCK.BIRCH_LOG : BLOCK.OAK_LOG;
 
+  // Solid foundation for house + front porch doorstep (eliminates doorway holes on slopes)
   buildFoundation(world, chunk, baseX, baseZ, cx - hw, cx + hw, cz - hd, cz + hd, cy, BLOCK.COBBLESTONE);
+  buildFoundation(world, chunk, baseX, baseZ, cx - 1, cx + 1, cz + hd + 1, cz + hd + 1, cy, BLOCK.COBBLESTONE);
 
-  // Clear interior & build floor/walls
+  // Clear any trees/flora in the porch & perimeter air space
+  for (let dz = -hd - 1; dz <= hd + 1; dz++) {
+    for (let dx = -hw - 1; dx <= hw + 1; dx++) {
+      for (let dy = 1; dy <= wallH + 4; dy++) {
+        putInChunk(world, chunk, baseX, baseZ, cx + dx, cy + dy, cz + dz, BLOCK.AIR);
+      }
+    }
+  }
+
+  // Build floor & walls
   for (let dz = -hd; dz <= hd; dz++) {
     for (let dx = -hw; dx <= hw; dx++) {
       const wx = cx + dx, wz = cz + dz;
@@ -147,26 +178,18 @@ function stampHouse(world, chunk, baseX, baseZ, cx, cy, cz, isLibrary = false) {
       const isCorner = onX && onZ;
       const isWall = onX || onZ;
 
-      // Interior wooden floor
       if (!isWall) {
         putInChunk(world, chunk, baseX, baseZ, wx, cy, wz, BLOCK.OAK_PLANKS);
       }
 
       for (let dy = 1; dy <= wallH; dy++) {
         const wy = cy + dy;
-        if (!isWall) {
-          putInChunk(world, chunk, baseX, baseZ, wx, wy, wz, BLOCK.AIR);
-          continue;
-        }
-        // Front doorway facing -Z (or +Z)
-        if (dz === hd && dx === 0 && (dy === 1 || dy === 2)) {
-          putInChunk(world, chunk, baseX, baseZ, wx, wy, wz, BLOCK.AIR);
-          continue;
-        }
+        if (!isWall) continue;
+        // Front doorway facing +Z
+        if (dz === hd && dx === 0 && (dy === 1 || dy === 2)) continue;
         if (isCorner) {
           putInChunk(world, chunk, baseX, baseZ, wx, wy, wz, pillarMat);
         } else if (dy === 2 && (dx === 0 || dz === 0) && !(dz === hd && dx === 0)) {
-          // Glass windows on sides & back
           putInChunk(world, chunk, baseX, baseZ, wx, wy, wz, BLOCK.GLASS);
         } else {
           putInChunk(world, chunk, baseX, baseZ, wx, wy, wz, wallMat);
@@ -192,25 +215,30 @@ function stampHouse(world, chunk, baseX, baseZ, cx, cy, cz, isLibrary = false) {
     }
   }
 
-  // Cozy interior furniture & glowing torches
+  // Cozy interior furniture: Bookshelves, Grounded Bed, and Grounded Interior Torch (on top of bookshelf!)
   putInChunk(world, chunk, baseX, baseZ, cx - 2, cy + 1, cz - 2, BLOCK.BOOKSHELF);
   putInChunk(world, chunk, baseX, baseZ, cx - 1, cy + 1, cz - 2, BLOCK.BOOKSHELF);
+  putInChunk(world, chunk, baseX, baseZ, cx - 2, cy + 2, cz - 2, BLOCK.TORCH); // rests solidly on bookshelf
+  putInChunk(world, chunk, baseX, baseZ, cx + 2, cy + 1, cz, BLOCK.BED);       // cozy sleepable bed on floor!
+
   if (isLibrary) {
     putInChunk(world, chunk, baseX, baseZ, cx + 1, cy + 1, cz - 2, BLOCK.BOOKSHELF);
     putInChunk(world, chunk, baseX, baseZ, cx + 2, cy + 1, cz - 2, BLOCK.BOOKSHELF);
-    putInChunk(world, chunk, baseX, baseZ, cx - 2, cy + 2, cz - 2, BLOCK.BOOKSHELF);
-    putInChunk(world, chunk, baseX, baseZ, cx + 2, cy + 2, cz - 2, BLOCK.BOOKSHELF);
+    putInChunk(world, chunk, baseX, baseZ, cx + 2, cy + 2, cz - 2, BLOCK.TORCH); // rests solidly on bookshelf
   }
-  putInChunk(world, chunk, baseX, baseZ, cx, cy + 3, cz, BLOCK.TORCH);
-  // Porch torches flanking the door
-  putInChunk(world, chunk, baseX, baseZ, cx - 1, cy + 3, cz + hd + 1, BLOCK.TORCH);
-  putInChunk(world, chunk, baseX, baseZ, cx + 1, cy + 3, cz + hd + 1, BLOCK.TORCH);
+
+  // Grounded porch lantern posts flanking the front door (log pedestal + torch directly on top!)
+  putInChunk(world, chunk, baseX, baseZ, cx - 1, cy + 1, cz + hd + 1, pillarMat);
+  putInChunk(world, chunk, baseX, baseZ, cx - 1, cy + 2, cz + hd + 1, BLOCK.TORCH);
+  putInChunk(world, chunk, baseX, baseZ, cx + 1, cy + 1, cz + hd + 1, pillarMat);
+  putInChunk(world, chunk, baseX, baseZ, cx + 1, cy + 2, cz + hd + 1, BLOCK.TORCH);
 }
 
 function stampWatchtower(world, chunk, baseX, baseZ, cx, cy, cz) {
   const hw = 2; // 5x5 stone watchtower
   const towerH = 9;
   buildFoundation(world, chunk, baseX, baseZ, cx - hw, cx + hw, cz - hw, cz + hw, cy, BLOCK.COBBLESTONE);
+  buildFoundation(world, chunk, baseX, baseZ, cx - 1, cx + 1, cz - hw - 1, cz - hw - 1, cy, BLOCK.COBBLESTONE);
 
   for (let dy = 1; dy <= towerH; dy++) {
     const wy = cy + dy;
@@ -284,7 +312,9 @@ export function stampStructuresInChunk(world, chunk, seaLevel) {
             const ph = world.getTerrainHeight(px1, pz1);
             if (ph > seaLevel) {
               putInChunk(world, chunk, baseX, baseZ, px1, ph, pz1, BLOCK.COBBLESTONE);
-              putInChunk(world, chunk, baseX, baseZ, px1, ph + 1, pz1, BLOCK.AIR);
+              for (let cy = 1; cy <= 4; cy++) {
+                putInChunk(world, chunk, baseX, baseZ, px1, ph + cy, pz1, BLOCK.AIR);
+              }
             }
           }
           const px2 = village.x + w, pz2 = village.z + d;
@@ -292,7 +322,9 @@ export function stampStructuresInChunk(world, chunk, seaLevel) {
             const ph = world.getTerrainHeight(px2, pz2);
             if (ph > seaLevel) {
               putInChunk(world, chunk, baseX, baseZ, px2, ph, pz2, BLOCK.COBBLESTONE);
-              putInChunk(world, chunk, baseX, baseZ, px2, ph + 1, pz2, BLOCK.AIR);
+              for (let cy = 1; cy <= 4; cy++) {
+                putInChunk(world, chunk, baseX, baseZ, px2, ph + cy, pz2, BLOCK.AIR);
+              }
             }
           }
         }

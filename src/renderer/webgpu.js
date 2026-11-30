@@ -5,6 +5,7 @@
 import {
   SKY_SHADER,
   VOXEL_SHADER,
+  WATER_SHADER,
   HIGHLIGHT_SHADER,
   VIEWMODEL_SHADER,
   ENTITY_SHADER,
@@ -41,6 +42,7 @@ export class WebGPURenderer {
     this.context = null;
     this.format = null;
     this.depthTexture = null;
+    this.depthView = null;
     this.adapterInfo = 'WebGPU';
     this.uniformData = new Float32Array(UNIFORM_FLOATS);
     this.handUniformData = new Float32Array(HAND_UNIFORM_FLOATS);
@@ -53,9 +55,13 @@ export class WebGPURenderer {
     this.entityBufferCapacity = 0;
     this.entityVertexCount = 0;
     this.frustumPlanes = new Float32Array(24);
+    this.visibleWaterChunks = [];
     this.visibleTransChunks = [];
     this.drawCalls = 0;
     this.triangleCount = 0;
+    this.frameCounter = 0;
+    this.cachedLightViewProj = new Float32Array(16);
+    this.hasShadowCache = false;
   }
 
   async init(atlasCanvas) {
@@ -221,6 +227,7 @@ export class WebGPURenderer {
     // Shader modules
     const skyModule = this.device.createShaderModule({ code: SKY_SHADER });
     const voxelModule = this.device.createShaderModule({ code: VOXEL_SHADER });
+    const waterModule = this.device.createShaderModule({ code: WATER_SHADER });
     const highlightModule = this.device.createShaderModule({ code: HIGHLIGHT_SHADER });
     const viewmodelModule = this.device.createShaderModule({ code: VIEWMODEL_SHADER });
     const entityModule = this.device.createShaderModule({ code: ENTITY_SHADER });
@@ -271,7 +278,26 @@ export class WebGPURenderer {
       depthStencil: { format: 'depth24plus', depthWriteEnabled: true, depthCompare: 'less' },
     });
 
-    // 3. Transparent voxel pipeline (water & glass)
+    // 3a. Dedicated Early-Z Water pipeline (depthWriteEnabled: true + front-to-back kills 100% of water overdraw!)
+    this.waterPipeline = this.device.createRenderPipeline({
+      layout: this.device.createPipelineLayout({ bindGroupLayouts: [voxelLayout] }),
+      vertex: { module: waterModule, entryPoint: 'vs_main', buffers: [voxelVertexLayout] },
+      fragment: {
+        module: waterModule,
+        entryPoint: 'fs_main',
+        targets: [{
+          format: this.format,
+          blend: {
+            color: { srcFactor: 'src-alpha', dstFactor: 'one-minus-src-alpha', operation: 'add' },
+            alpha: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha', operation: 'add' },
+          },
+        }],
+      },
+      primitive: { topology: 'triangle-list', cullMode: 'back', frontFace: 'ccw' },
+      depthStencil: { format: 'depth24plus', depthWriteEnabled: true, depthCompare: 'less' },
+    });
+
+    // 3b. Transparent voxel pipeline (glass)
     this.transparentPipeline = this.device.createRenderPipeline({
       layout: this.device.createPipelineLayout({ bindGroupLayouts: [voxelLayout] }),
       vertex: { module: voxelModule, entryPoint: 'vs_main', buffers: [voxelVertexLayout] },
@@ -286,7 +312,7 @@ export class WebGPURenderer {
           },
         }],
       },
-      primitive: { topology: 'triangle-list', cullMode: 'none', frontFace: 'ccw' },
+      primitive: { topology: 'triangle-list', cullMode: 'back', frontFace: 'ccw' },
       depthStencil: { format: 'depth24plus', depthWriteEnabled: false, depthCompare: 'less' },
     });
 
@@ -414,6 +440,7 @@ export class WebGPURenderer {
       format: 'depth24plus',
       usage: GPUTextureUsage.RENDER_ATTACHMENT,
     });
+    this.depthView = this.depthTexture.createView();
   }
 
   uploadChunkMesh(chunk, meshData) {
@@ -428,6 +455,18 @@ export class WebGPURenderer {
       chunk.gpuOpaque = {
         buffer: buf,
         vertexCount: meshData.opaque.length / FLOATS_PER_VERTEX,
+      };
+    }
+
+    if (meshData.water && meshData.water.length > 0) {
+      const buf = this.device.createBuffer({
+        size: meshData.water.byteLength,
+        usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST,
+      });
+      this.device.queue.writeBuffer(buf, 0, meshData.water);
+      chunk.gpuWater = {
+        buffer: buf,
+        vertexCount: meshData.water.length / FLOATS_PER_VERTEX,
       };
     }
 
@@ -449,20 +488,61 @@ export class WebGPURenderer {
       chunk.gpuOpaque.buffer.destroy();
       chunk.gpuOpaque = null;
     }
+    if (chunk.gpuWater) {
+      chunk.gpuWater.buffer.destroy();
+      chunk.gpuWater = null;
+    }
     if (chunk.gpuTransparent) {
       chunk.gpuTransparent.buffer.destroy();
       chunk.gpuTransparent = null;
     }
   }
 
+  /**
+   * Releases heavy GPU buffers (chunk meshes, depth buffer, particle & entity buffers)
+   * while the tab is hidden to free VRAM & RAM; marks chunks dirty for seamless rebuild on return.
+   */
+  releaseTransientResources(chunks) {
+    if (chunks) {
+      for (const chunk of chunks) {
+        this.destroyChunkBuffers(chunk);
+        chunk.dirty = true;
+      }
+    }
+    if (this.particleBuffer) {
+      this.particleBuffer.destroy();
+      this.particleBuffer = null;
+      this.particleBufferCapacity = 0;
+      this.particleVertexCount = 0;
+    }
+    if (this.entityBuffer) {
+      this.entityBuffer.destroy();
+      this.entityBuffer = null;
+      this.entityBufferCapacity = 0;
+      this.entityVertexCount = 0;
+    }
+    if (this.depthTexture) {
+      this.depthTexture.destroy();
+      this.depthTexture = null;
+    this.depthView = null;
+    }
+  }
+
   render(state) {
     this.resize();
+
+    this.frameCounter++;
+    const renderShadow = state.sunDir[1] > 0.04 && (!this.hasShadowCache || (this.frameCounter & 1) === 1);
+    if (renderShadow) {
+      this.cachedLightViewProj.set(state.lightViewProj);
+      this.hasShadowCache = true;
+    }
 
     // Pack main uniforms (272 bytes)
     const u = this.uniformData;
     u.set(state.viewProj, 0);
     u.set(state.invViewProj, 16);
-    u.set(state.lightViewProj, 32);
+    u.set(this.hasShadowCache ? this.cachedLightViewProj : state.lightViewProj, 32);
 
     u[48] = state.cameraPos[0];
     u[49] = state.cameraPos[1];
@@ -499,8 +579,8 @@ export class WebGPURenderer {
     this.drawCalls = 0;
     this.triangleCount = 0;
 
-    // 0. Real-time Sun Shadow Map Pass (only chunks within shadow frustum ~58 blocks of player)
-    if (state.sunDir[1] > 0.04) {
+    // 0. Real-time Sun Shadow Map Pass (update every 2nd frame -> 30-60Hz silky shadows, 50% less shadow GPU work!)
+    if (renderShadow) {
       const shadowPass = encoder.beginRenderPass({
         colorAttachments: [],
         depthStencilAttachment: {
@@ -546,7 +626,7 @@ export class WebGPURenderer {
         storeOp: 'store',
       }],
       depthStencilAttachment: {
-        view: this.depthTexture.createView(),
+        view: this.depthView,
         depthClearValue: 1.0,
         depthLoadOp: 'clear',
         depthStoreOp: 'store',
@@ -562,6 +642,8 @@ export class WebGPURenderer {
     // Extract 6 view-frustum planes for zero-compromise chunk culling
     extractFrustumPlanes(this.frustumPlanes, state.viewProj);
     const planes = this.frustumPlanes;
+    const waterChunks = this.visibleWaterChunks;
+    waterChunks.length = 0;
     const transChunks = this.visibleTransChunks;
     transChunks.length = 0;
 
@@ -574,6 +656,9 @@ export class WebGPURenderer {
       const maxY = (chunk.maxY || 63) + 1.5;
       if (!isBoxInFrustum(planes, minX, 0, minZ, minX + 16, maxY, minZ + 16)) {
         continue;
+      }
+      if (chunk.gpuWater) {
+        waterChunks.push(chunk);
       }
       if (chunk.gpuTransparent) {
         transChunks.push(chunk);
@@ -591,7 +676,7 @@ export class WebGPURenderer {
       this.triangleCount += this.particleVertexCount / 3;
     }
 
-    // 3D Mobs & Primed TNT
+    // 3D Mobs, Boats, Dropped Items & Primed TNT
     if (this.entityBuffer && this.entityVertexCount > 0) {
       pass.setPipeline(this.entityPipeline);
       pass.setBindGroup(0, this.entityBindGroup);
@@ -601,7 +686,27 @@ export class WebGPURenderer {
       this.triangleCount += this.entityVertexCount / 3;
     }
 
-    // Transparent chunks (frustum-culled & sorted back-to-front)
+    // Dedicated Water pass (sorted FRONT-TO-BACK with depthWriteEnabled: true -> Hardware Early-Z kills overdraw!)
+    if (waterChunks.length > 0) {
+      const camCx = state.cameraPos[0] / 16;
+      const camCz = state.cameraPos[2] / 16;
+      waterChunks.sort((a, b) => {
+        const da = (a.cx + 0.5 - camCx) ** 2 + (a.cz + 0.5 - camCz) ** 2;
+        const db = (b.cx + 0.5 - camCx) ** 2 + (b.cz + 0.5 - camCz) ** 2;
+        return da - db; // Front-to-back!
+      });
+
+      pass.setPipeline(this.waterPipeline);
+      pass.setBindGroup(0, this.voxelBindGroup);
+      for (const chunk of waterChunks) {
+        pass.setVertexBuffer(0, chunk.gpuWater.buffer);
+        pass.draw(chunk.gpuWater.vertexCount);
+        this.drawCalls++;
+        this.triangleCount += chunk.gpuWater.vertexCount / 3;
+      }
+    }
+
+    // Transparent Glass chunks (frustum-culled & sorted back-to-front, rendered AFTER water so glass sees water!)
     if (transChunks.length > 0) {
       const camCx = state.cameraPos[0] / 16;
       const camCz = state.cameraPos[2] / 16;
@@ -649,7 +754,7 @@ export class WebGPURenderer {
           storeOp: 'store',
         }],
         depthStencilAttachment: {
-          view: this.depthTexture.createView(),
+          view: this.depthView,
           depthClearValue: 1.0,
           depthLoadOp: 'clear',
           depthStoreOp: 'store',

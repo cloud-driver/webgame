@@ -10,6 +10,7 @@ import {
 } from '../math/mat4.js';
 import { BLOCK, TEX, getFaceTexture, isBlockEmissive } from '../world/blocks.js';
 import { ATLAS_TILES } from './atlas.js';
+import { ITEM_DEFS, isBlockItem } from '../game/items.js';
 
 const UV_EPS = 0.0006;
 
@@ -94,7 +95,8 @@ export function buildHandMesh(blockId) {
     0.0
   );
 
-  // 3. Held 3D item/block at the front end of the forearm
+  // 3. Held 3D item / tool / block at the front end of the forearm
+  const itemDef = ITEM_DEFS[blockId];
   if (blockId === BLOCK.TORCH) {
     // Slender 3D wooden torch stick + glowing flame tip
     pushBox(
@@ -111,7 +113,40 @@ export function buildHandMesh(blockId) {
       { top: TEX.PARTICLE_FLAME, bottom: TEX.PARTICLE_FLAME, side: TEX.PARTICLE_FLAME },
       1.0
     );
-  } else if (blockId) {
+  } else if (itemDef && itemDef.category === 'tool') {
+    const handleTex = { top: TEX.OAK_LOG_TOP, bottom: TEX.OAK_LOG_TOP, side: TEX.OAK_LOG_SIDE };
+    const mat = itemDef.matTex ?? TEX.OAK_PLANKS;
+    const headTex = { top: mat, bottom: mat, side: mat };
+    // Wooden handle held in fist
+    pushBox(verts, -0.04, -0.02, -0.56, 0.02, 0.38, -0.50, handleTex, 0.0);
+    if (itemDef.toolType === 'pickaxe') {
+      pushBox(verts, -0.04, 0.34, -0.74, 0.02, 0.42, -0.32, headTex, 0.0);
+      pushBox(verts, -0.04, 0.27, -0.78, 0.02, 0.35, -0.70, headTex, 0.0);
+      pushBox(verts, -0.04, 0.27, -0.36, 0.02, 0.35, -0.28, headTex, 0.0);
+    } else if (itemDef.toolType === 'axe') {
+      pushBox(verts, -0.05, 0.24, -0.68, 0.03, 0.42, -0.50, headTex, 0.0);
+      pushBox(verts, -0.04, 0.18, -0.66, 0.02, 0.25, -0.56, headTex, 0.0);
+    } else if (itemDef.toolType === 'shovel') {
+      pushBox(verts, -0.07, 0.36, -0.60, 0.05, 0.54, -0.46, headTex, 0.0);
+    } else if (itemDef.toolType === 'sword') {
+      // Crossguard + long blade
+      pushBox(verts, -0.08, 0.14, -0.62, 0.06, 0.20, -0.44, headTex, 0.0);
+      pushBox(verts, -0.04, 0.20, -0.58, 0.02, 0.64, -0.48, headTex, 0.0);
+    }
+  } else if (itemDef && itemDef.category === 'boat') {
+    const wood = { top: TEX.OAK_PLANKS, bottom: TEX.OAK_PLANKS, side: TEX.OAK_PLANKS };
+    const dark = { top: TEX.OAK_LOG_SIDE, bottom: TEX.OAK_LOG_SIDE, side: TEX.OAK_LOG_SIDE };
+    // Mini 3D wooden boat hull held in hand
+    pushBox(verts, -0.22, 0.02, -0.72, 0.08, 0.08, -0.44, dark, 0.0);
+    pushBox(verts, -0.22, 0.08, -0.72, -0.17, 0.16, -0.44, wood, 0.0);
+    pushBox(verts,  0.03, 0.08, -0.72,  0.08, 0.16, -0.44, wood, 0.0);
+    pushBox(verts, -0.22, 0.08, -0.72,  0.08, 0.16, -0.67, wood, 0.0);
+    pushBox(verts, -0.22, 0.08, -0.49,  0.08, 0.16, -0.44, wood, 0.0);
+  } else if (itemDef) {
+    // Held material / food as compact 3D voxel packet
+    const tex = itemDef.category === 'food' ? TEX.BRICKS : TEX.OAK_PLANKS;
+    pushBox(verts, -0.10, 0.04, -0.62, 0.06, 0.20, -0.46, { top: tex, bottom: tex, side: tex }, 0.0);
+  } else if (blockId && isBlockItem(blockId)) {
     const s = 0.175; // half-size (0.35 cube)
     const cx = -0.08;
     const cy = 0.14;

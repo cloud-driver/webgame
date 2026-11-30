@@ -9,8 +9,14 @@
 <body>
   <canvas id="gpu-canvas"></canvas>
 
-  <!-- Crosshair -->
+  <!-- Crosshair & Survival Mining Progress -->
   <div id="crosshair" aria-hidden="true"></div>
+  <div id="mining-progress-wrap" class="hidden" aria-hidden="true">
+    <div id="mining-progress-fill"></div>
+  </div>
+
+  <!-- Damage Vignette -->
+  <div id="damage-vignette" aria-hidden="true"></div>
 
   <!-- Debug / Status HUD (F3 to toggle) -->
   <div id="debug-hud">
@@ -24,14 +30,26 @@
     <canvas id="minimap-canvas" width="136" height="136"></canvas>
   </div>
 
+  <!-- Sleep Fade Overlay -->
+  <div id="sleep-overlay" aria-hidden="true"></div>
+
   <!-- Toast Notification -->
   <div id="toast" class="hidden"></div>
 
-  <!-- Bottom Hotbar -->
+  <!-- Bottom Hotbar & Survival Status Bars -->
   <div id="hotbar-wrap">
-    <div id="block-label">草地</div>
+    <div id="block-label">木鎬</div>
+    <div id="survival-bars">
+      <div class="status-row-top">
+        <div id="air-bar" class="status-group hidden"></div>
+      </div>
+      <div class="status-row-main">
+        <div id="health-bar" class="status-group"></div>
+        <div id="hunger-bar" class="status-group"></div>
+      </div>
+    </div>
     <div id="hotbar"></div>
-    <div class="hotbar-hint"><b>E</b> 圖鑑 · <b>F</b> 飛行 · <b>V</b> 傳送村莊 · <b>T</b> 時段 · <b>M</b> 地圖 · <b>Z</b> 望遠鏡</div>
+    <div class="hotbar-hint"><b>E</b> 背包/合成 · <b>右鍵工作台</b> 3×3 合成 · <b>右鍵食物</b> 進食 · <b>V</b> 村莊 · <b>T</b> 時段 · <b>M</b> 地圖</div>
   </div>
 
   <!-- Mobile Touch Controls (shown on touch devices while playing) -->
@@ -61,14 +79,60 @@
     </div>
   </div>
 
-  <!-- Creative Block Palette Modal (E key) -->
+  <!-- Inventory & Crafting Modal (E key / Crafting Table) -->
   <div id="inventory-modal" class="overlay hidden">
     <div class="panel inventory-panel">
       <div class="panel-header">
-        <h2>方塊圖鑑（點擊放入目前快捷欄）</h2>
+        <div class="inv-header-left">
+          <h2 id="inv-modal-title">背包與合成</h2>
+          <div id="inv-mode-tabs" class="inv-tabs hidden">
+            <button id="tab-survival-inv" class="inv-tab active">🎒 背包 / 合成</button>
+            <button id="tab-creative-inv" class="inv-tab">🧱 創造圖鑑</button>
+          </div>
+        </div>
         <button id="btn-close-inv" class="btn-icon" title="關閉 (E)">✕</button>
       </div>
-      <div id="inventory-grid"></div>
+
+      <!-- Survival Inventory + Crafting -->
+      <div id="survival-inv-view">
+        <div class="craft-top-area">
+          <div class="craft-station">
+            <div class="craft-section-label" id="craft-grid-label">合成 (2×2)</div>
+            <div class="craft-row">
+              <div id="craft-grid" class="craft-grid grid-2"></div>
+              <div class="craft-arrow">➔</div>
+              <div id="craft-output" class="inv-slot craft-output-slot" title="合成結果"></div>
+            </div>
+          </div>
+          <div class="recipe-book-wrap">
+            <div class="craft-section-label">快捷合成配方（點擊直接合成）</div>
+            <div id="recipe-book" class="recipe-book"></div>
+          </div>
+        </div>
+
+        <div class="inv-section-label">背包（左鍵拿取 / 右鍵拆分 / Shift+點擊快速移動）</div>
+        <div id="backpack-grid" class="slot-grid-9"></div>
+
+        <div class="inv-section-label">快捷欄 (1–9)</div>
+        <div id="modal-hotbar-grid" class="slot-grid-9"></div>
+      </div>
+
+      <!-- Creative Palette -->
+      <div id="creative-inv-view" class="hidden">
+        <div id="inventory-grid"></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Floating Cursor Held Item (while managing inventory) -->
+  <div id="cursor-item" class="hidden" aria-hidden="true"></div>
+
+  <!-- Death / Respawn Overlay -->
+  <div id="death-overlay" class="overlay hidden">
+    <div class="panel death-panel">
+      <h2>💀 你陣亡了！</h2>
+      <p id="death-reason">你在生存冒險中耗盡了生命值。</p>
+      <button id="btn-respawn" class="btn-primary">重新復活</button>
     </div>
   </div>
 
@@ -85,12 +149,11 @@
 
       <div class="settings-grid">
         <label class="setting-item">
-          <span>視野距離：<strong id="val-rd">5</strong> 區塊</span>
-          <input id="opt-rd" type="range" min="3" max="8" step="1" value="5" />
-        </label>
-        <label class="setting-item">
-          <span>視角 FOV：<strong id="val-fov">75</strong>°</span>
-          <input id="opt-fov" type="range" min="60" max="100" step="5" value="75" />
+          <span>遊戲模式</span>
+          <select id="opt-gamemode">
+            <option value="survival" selected>生存模式 (Survival)</option>
+            <option value="creative">創造模式 (Creative)</option>
+          </select>
         </label>
         <label class="setting-item">
           <span>晝夜速度</span>
@@ -100,9 +163,21 @@
             <option value="4">快速</option>
           </select>
         </label>
+        <label class="setting-item">
+          <span>視野距離：<strong id="val-rd">5</strong> 區塊</span>
+          <input id="opt-rd" type="range" min="3" max="8" step="1" value="5" />
+        </label>
+        <label class="setting-item">
+          <span>視角 FOV：<strong id="val-fov">75</strong>°</span>
+          <input id="opt-fov" type="range" min="60" max="100" step="5" value="75" />
+        </label>
         <label class="setting-item checkbox-row">
           <input id="opt-sound" type="checkbox" checked />
           <span>啟用合成音效</span>
+        </label>
+        <label class="setting-item checkbox-row">
+          <input id="opt-cookie-save" type="checkbox" />
+          <span>允許 Cookie 儲存世界</span>
         </label>
       </div>
 
@@ -128,8 +203,21 @@
       </div>
 
       <div class="menu-actions">
+        <button id="btn-save-world" class="btn-save">💾 立即儲存世界</button>
         <button id="btn-reset-world" class="btn-secondary">重置世界修改</button>
       </div>
+    </div>
+  </div>
+
+  <!-- Cookie & Local Storage Consent Banner -->
+  <div id="cookie-banner" class="hidden" role="dialog" aria-live="polite">
+    <div class="cookie-banner-text">
+      <strong>🍪 是否允許使用 Cookie 與本地儲存來保存世界？</strong>
+      <span>Cookie 將記錄最後遊玩的種子碼、位置與生存狀態，並搭配本地儲存保存方塊修改與背包（重整後可無縫接續）。</span>
+    </div>
+    <div class="cookie-banner-actions">
+      <button id="btn-cookie-accept" class="btn-cookie-accept">同意儲存</button>
+      <button id="btn-cookie-decline" class="btn-cookie-decline">僅本次遊玩</button>
     </div>
   </div>
 

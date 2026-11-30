@@ -1,7 +1,7 @@
 // Voxel world manager, procedural terrain + tree generator, and localStorage persistence
 import { Noise, hash2D } from '../math/noise.js';
-import { BLOCK } from './blocks.js';
-import { stampStructuresInChunk, getVillageInRegion } from './structures.js';
+import { BLOCK, isBlockSolid } from './blocks.js';
+import { stampStructuresInChunk, getVillageInRegion, isInsideAnyVillage } from './structures.js';
 
 export const CHUNK_SIZE = 16;
 export const CHUNK_HEIGHT = 64;
@@ -34,11 +34,13 @@ export class Chunk {
     this.cz = cz;
     this.key = World.chunkKey(cx, cz);
     this.blocks = new Uint8Array(CHUNK_SIZE * CHUNK_HEIGHT * CHUNK_SIZE);
+    this.waterLevel = new Uint8Array(CHUNK_SIZE * CHUNK_HEIGHT * CHUNK_SIZE); // 0=none, 1..7=flowing, 8=source
     this.topBlock = new Uint8Array(CHUNK_SIZE * CHUNK_SIZE);
     this.topY = new Uint8Array(CHUNK_SIZE * CHUNK_SIZE);
     this.maxY = 0;
     this.dirty = true;
     this.gpuOpaque = null;
+    this.gpuWater = null;
     this.gpuTransparent = null;
   }
 
@@ -47,9 +49,15 @@ export class Chunk {
     return this.blocks[(y * CHUNK_SIZE + lz) * CHUNK_SIZE + lx];
   }
 
-  setLocal(lx, y, lz, id) {
+  setLocal(lx, y, lz, id, waterLvl = -1) {
     if (y < 0 || y >= CHUNK_HEIGHT) return;
-    this.blocks[(y * CHUNK_SIZE + lz) * CHUNK_SIZE + lx] = id;
+    const idx = (y * CHUNK_SIZE + lz) * CHUNK_SIZE + lx;
+    this.blocks[idx] = id;
+    if (id === BLOCK.WATER) {
+      this.waterLevel[idx] = waterLvl >= 0 ? waterLvl : 8;
+    } else {
+      this.waterLevel[idx] = 0;
+    }
     if (id !== BLOCK.AIR && y > this.maxY) {
       this.maxY = y;
     }
@@ -100,8 +108,9 @@ export class Chunk {
 }
 
 export class World {
-  constructor(seed = randomSeed()) {
+  constructor(seed = randomSeed(), storage = null) {
     this.seed = seed;
+    this.storage = storage;
     this.storageKey = STORAGE_PREFIX + seed;
     this.noise = new Noise(seed);
     this.biomeNoise = new Noise(seed + 7919);
@@ -110,7 +119,14 @@ export class World {
     this.chunkVersion = 0;         // incremented on chunk load/unload/edit for minimap cache
     this.edits = new Map();        // "x,y,z" -> blockId
     this.lightBlocks = new Map();  // "x,y,z" -> { x, y, z, id } for O(lights) dynamic lighting & torch embers
+    this.waterQueue = new Map();   // "x,y,z" -> [x, y, z] cellular automata queue for flowing water
+    this.waterTimer = 0;
     this._saveTimer = null;
+    this._lastStreamPcx = 1e9;
+    this._lastStreamPcz = 1e9;
+    this._lastStreamRd = -1;
+    this._streamComplete = false;
+    this._emptyUnloaded = [];
     this.loadEdits();
   }
 
@@ -121,6 +137,7 @@ export class World {
 
   loadEdits() {
     this.lightBlocks.clear();
+    if (this.storage && !this.storage.isAllowed()) return;
     try {
       const raw = localStorage.getItem(this.storageKey);
       if (!raw) return;
@@ -139,6 +156,7 @@ export class World {
   }
 
   scheduleSaveEdits() {
+    if (this.storage && !this.storage.isAllowed()) return;
     if (this._saveTimer) return;
     this._saveTimer = setTimeout(() => {
       this._saveTimer = null;
@@ -147,6 +165,7 @@ export class World {
   }
 
   saveEdits() {
+    if (this.storage && !this.storage.isAllowed()) return;
     try {
       const obj = Object.fromEntries(this.edits);
       localStorage.setItem(this.storageKey, JSON.stringify(obj));
@@ -180,6 +199,8 @@ export class World {
     const oldChunks = [...this.chunks.values()];
     this.chunks.clear();
     this.chunkList.length = 0;
+    this.waterQueue.clear();
+    this._streamComplete = false;
     this.chunkVersion++;
     return oldChunks;
   }
@@ -206,6 +227,11 @@ export class World {
     if (h <= SEA_LEVEL + 2 || h >= 35) return null;
     const temp = this.biomeNoise.fbm2D(tx * 0.007 + 400, tz * 0.007 - 300, 2);
     if (temp > 0.24) return null; // Desert biome has cacti instead of trees
+    if (isInsideAnyVillage(this, tx, tz, SEA_LEVEL, 28)) return null; // Wide tree-free clearing around villages!
+    // Avoid spawning trees right over open-air cave entrances
+    const crx = Math.floor(tx / 64), crz = Math.floor(tz / 64);
+    const nearCave = this.getCaveEntranceInRegion(crx, crz);
+    if (nearCave && (tx - nearCave.x) ** 2 + (tz - nearCave.z) ** 2 < 49) return null;
 
     const isBirch = hash2D(tx, tz, this.seed + 131) < 0.28;
     const trunkHeight = 4 + Math.floor(hash2D(tx, tz, this.seed + 173) * 3);
@@ -231,10 +257,10 @@ export class World {
           if (y === 0) {
             b = BLOCK.BEDROCK;
           } else if (y <= h) {
-            // Carve natural 3D underground caves
-            if (y >= 3 && y <= h - 4 && y < SEA_LEVEL - 1) {
-              const cave = this.noise.noise3D(wx * 0.065, y * 0.095, wz * 0.065);
-              if (cave > 0.42) {
+            // Carve natural 3D underground caverns (avoiding water)
+            if (y >= 3 && y <= h - 3 && (h > SEA_LEVEL + 2 || y < SEA_LEVEL - 3)) {
+              const cave = this.noise.noise3D(wx * 0.062, y * 0.09, wz * 0.062);
+              if (cave > 0.35) {
                 continue;
               }
             }
@@ -279,7 +305,7 @@ export class World {
             } else if (fRoll < 0.126) {
               chunk.setLocal(lx, h + 1, lz, BLOCK.FLOWER_YELLOW);
             }
-          } else if (topB === BLOCK.SAND && isDesert && fRoll < 0.012) {
+          } else if (topB === BLOCK.SAND && isDesert && fRoll < 0.012 && !isInsideAnyVillage(this, wx, wz, SEA_LEVEL, 28)) {
             const cHeight = 2 + Math.floor(hash2D(wx, wz, this.seed + 881) * 2);
             for (let cy = 1; cy <= cHeight && h + cy < CHUNK_HEIGHT; cy++) {
               chunk.setLocal(lx, h + cy, lz, BLOCK.CACTUS);
@@ -333,6 +359,9 @@ export class World {
         }
       }
     }
+
+    // 2.5. Carve open-air surface cave entrances leading down into underground ore caverns
+    this.carveCaveEntrancesInChunk(chunk);
 
     // 3. Stamp procedural villages & watchtowers seamlessly across chunks
     stampStructuresInChunk(this, chunk, SEA_LEVEL);
@@ -394,7 +423,194 @@ export class World {
     return chunk.blocks[(y * CHUNK_SIZE + lz) * CHUNK_SIZE + lx];
   }
 
-  setBlock(wx, wy, wz, id) {
+  getWaterLevel(wx, wy, wz) {
+    if (wy < 0 || wy >= CHUNK_HEIGHT) return 0;
+    const x = Math.floor(wx);
+    const y = Math.floor(wy);
+    const z = Math.floor(wz);
+    const cx = x >> 4;
+    const cz = z >> 4;
+    const chunk = this.chunks.get(((cx & 0xFFFF) << 16) | (cz & 0xFFFF));
+    if (!chunk) return 0;
+    const idx = (y * CHUNK_SIZE + (z & 15)) * CHUNK_SIZE + (x & 15);
+    if (chunk.blocks[idx] !== BLOCK.WATER) return 0;
+    return chunk.waterLevel[idx] || 8;
+  }
+
+  isWaterReplaceable(id) {
+    return (
+      id === BLOCK.AIR ||
+      id === BLOCK.WATER ||
+      id === BLOCK.TALL_GRASS ||
+      id === BLOCK.FLOWER_RED ||
+      id === BLOCK.FLOWER_YELLOW ||
+      id === BLOCK.TORCH
+    );
+  }
+
+  scheduleWaterCell(x, y, z) {
+    if (y < 1 || y >= CHUNK_HEIGHT - 1) return;
+    const k = `${x},${y},${z}`;
+    if (!this.waterQueue.has(k)) {
+      this.waterQueue.set(k, [x, y, z]);
+    }
+  }
+
+  scheduleWaterAround(x, y, z) {
+    this.scheduleWaterCell(x, y, z);
+    this.scheduleWaterCell(x + 1, y, z);
+    this.scheduleWaterCell(x - 1, y, z);
+    this.scheduleWaterCell(x, y, z + 1);
+    this.scheduleWaterCell(x, y, z - 1);
+    this.scheduleWaterCell(x, y - 1, z);
+    this.scheduleWaterCell(x, y + 1, z);
+  }
+
+  setWaterLevel(x, y, z, level, persistSource = false) {
+    if (y < 1 || y >= CHUNK_HEIGHT) return false;
+    const cx = x >> 4;
+    const cz = z >> 4;
+    const chunk = this.chunks.get(((cx & 0xFFFF) << 16) | (cz & 0xFFFF));
+    if (!chunk) return false;
+    const lx = x & 15;
+    const lz = z & 15;
+    const id = level > 0 ? BLOCK.WATER : BLOCK.AIR;
+    chunk.setLocal(lx, y, lz, id, level);
+    chunk.rebuildColumnSurface(lx, lz);
+    chunk.dirty = true;
+    this.chunkVersion++;
+
+    if (lx === 0) this.markChunkDirty(cx - 1, cz);
+    if (lx === CHUNK_SIZE - 1) this.markChunkDirty(cx + 1, cz);
+    if (lz === 0) this.markChunkDirty(cx, cz - 1);
+    if (lz === CHUNK_SIZE - 1) this.markChunkDirty(cx, cz + 1);
+
+    if (persistSource) {
+      const editKey = `${x},${y},${z}`;
+      this.edits.set(editKey, id);
+      this.lightBlocks.delete(editKey);
+      this.scheduleSaveEdits();
+    }
+    return true;
+  }
+
+  /**
+   * Minecraft-exact cellular automata water simulation:
+   * - Single source (level 8) flows up to 8 blocks horizontally (8 -> 7 -> 6 -> 5 -> 4 -> 3 -> 2 -> 1)
+   * - Two adjacent water sources over a solid/source floor form an Infinite Water Source (level 8)!
+   * - Waterfalls fall vertically with level 7 and spread upon hitting a solid floor
+   * - Removing a water source cleanly drains downstream flowing water
+   */
+  updateWaterFlow(dt) {
+    if (this.waterQueue.size === 0) return;
+    this.waterTimer += dt;
+    if (this.waterTimer < 0.14) return;
+    this.waterTimer = 0;
+
+    // Take up to 96 queued cells per tick to guarantee silky 60+ FPS even for huge waterfalls
+    const batch = [];
+    for (const [k, pos] of this.waterQueue) {
+      batch.push(pos);
+      this.waterQueue.delete(k);
+      if (batch.length >= 96) break;
+    }
+
+    const dirs = [[1, 0], [-1, 0], [0, 1], [0, -1]];
+    for (let i = 0; i < batch.length; i++) {
+      const [x, y, z] = batch[i];
+      const curBlock = this.getBlock(x, y, z);
+      if (!this.isWaterReplaceable(curBlock)) continue;
+      const curLvl = curBlock === BLOCK.WATER ? this.getWaterLevel(x, y, z) : 0;
+
+      const belowBlock = this.getBlock(x, y - 1, z);
+      const belowSolid = isBlockSolid(belowBlock);
+      const belowLvl = belowBlock === BLOCK.WATER ? this.getWaterLevel(x, y - 1, z) : 0;
+      const aboveLvl = this.getWaterLevel(x, y + 1, z);
+
+      let sourceNeighbors = 0;
+      let maxHorizSpread = 0;
+      for (let d = 0; d < 4; d++) {
+        const nx = x + dirs[d][0];
+        const nz = z + dirs[d][1];
+        const nLvl = this.getWaterLevel(nx, y, nz);
+        if (nLvl === 8) {
+          sourceNeighbors++;
+          maxHorizSpread = Math.max(maxHorizSpread, 8);
+        } else if (nLvl > 1) {
+          // Flowing water only spreads horizontally if resting on a solid floor (or source below)
+          const nbBelow = this.getBlock(nx, y - 1, nz);
+          if (isBlockSolid(nbBelow) || (nbBelow === BLOCK.WATER && this.getWaterLevel(nx, y - 1, nz) === 8)) {
+            if (nLvl > maxHorizSpread) maxHorizSpread = nLvl;
+          }
+        }
+      }
+
+      let desiredLvl = curLvl;
+      if (curLvl === 8) {
+        // Source block stays permanent source
+        desiredLvl = 8;
+      } else if (sourceNeighbors >= 2 && (belowSolid || belowLvl === 8)) {
+        // Infinite Water Source! (2+ adjacent water sources -> becomes permanent level 8 source)
+        desiredLvl = 8;
+      } else if (aboveLvl > 0) {
+        // Falling waterfall stream
+        desiredLvl = 7;
+      } else if (maxHorizSpread > 1) {
+        // Horizontal spread: level decays by 1 per block (8 -> 7 -> 6 -> 5 -> 4 -> 3 -> 2 -> 1 = 8 blocks!)
+        desiredLvl = maxHorizSpread - 1;
+      } else {
+        // No upstream supply -> drain smoothly!
+        desiredLvl = curLvl > 0 ? Math.max(0, curLvl - 2) : 0;
+      }
+
+      if (desiredLvl !== curLvl) {
+        if (this.setWaterLevel(x, y, z, desiredLvl, desiredLvl === 8)) {
+          this.scheduleWaterAround(x, y, z);
+        }
+      } else if (curLvl > 0) {
+        // Push water downward if below is air/lower water
+        if (this.isWaterReplaceable(belowBlock) && belowLvl < 7) {
+          this.scheduleWaterCell(x, y - 1, z);
+        }
+        // Push water horizontally if resting on solid/source floor or if source block
+        if (curLvl > 1 && (curLvl === 8 || belowSolid || belowLvl === 8)) {
+          for (let d = 0; d < 4; d++) {
+            const nx = x + dirs[d][0];
+            const nz = z + dirs[d][1];
+            const nb = this.getBlock(nx, y, nz);
+            if (this.isWaterReplaceable(nb) && this.getWaterLevel(nx, y, nz) < curLvl - 1) {
+              this.scheduleWaterCell(nx, y, nz);
+            }
+          }
+        }
+      }
+    }
+  }
+
+  /**
+   * Returns horizontal downstream current vector [fx, fz] for flowing water at (wx, wy, wz).
+   */
+  getWaterFlowDir(wx, wy, wz) {
+    const x = Math.floor(wx);
+    const y = Math.floor(wy);
+    const z = Math.floor(wz);
+    const lvl = this.getWaterLevel(x, y, z);
+    if (lvl === 0 || lvl === 8) return [0, 0];
+    let fx = 0, fz = 0;
+    const dirs = [[1, 0], [-1, 0], [0, 1], [0, -1]];
+    for (let d = 0; d < 4; d++) {
+      const nl = this.getWaterLevel(x + dirs[d][0], y, z + dirs[d][1]);
+      if (nl > 0) {
+        const diff = lvl - nl;
+        fx += dirs[d][0] * diff;
+        fz += dirs[d][1] * diff;
+      }
+    }
+    const len = Math.hypot(fx, fz);
+    return len > 0.01 ? [fx / len, fz / len] : [0, 0];
+  }
+
+  setBlock(wx, wy, wz, id, deferSave = false) {
     const x = Math.floor(wx);
     const y = Math.floor(wy);
     const z = Math.floor(wz);
@@ -424,7 +640,8 @@ export class World {
     } else {
       this.lightBlocks.delete(editKey);
     }
-    this.scheduleSaveEdits();
+    if (!deferSave) this.scheduleSaveEdits();
+    this.scheduleWaterAround(x, y, z);
     return true;
   }
 
@@ -436,23 +653,36 @@ export class World {
     const pcx = Math.floor(playerX / CHUNK_SIZE);
     const pcz = Math.floor(playerZ / CHUNK_SIZE);
 
+    // O(1) fast exit when player stayed in the same chunk and all surrounding chunks are loaded!
+    if (this._streamComplete && pcx === this._lastStreamPcx && pcz === this._lastStreamPcz && renderDistance === this._lastStreamRd) {
+      return this._emptyUnloaded;
+    }
+    this._lastStreamPcx = pcx;
+    this._lastStreamPcz = pcz;
+    this._lastStreamRd = renderDistance;
+
     // Load closest missing chunks first
     const needed = [];
+    const maxR2 = (renderDistance + 0.5) * (renderDistance + 0.5);
     for (let dz = -renderDistance; dz <= renderDistance; dz++) {
       for (let dx = -renderDistance; dx <= renderDistance; dx++) {
-        if (dx * dx + dz * dz > (renderDistance + 0.5) * (renderDistance + 0.5)) continue;
+        const d2 = dx * dx + dz * dz;
+        if (d2 > maxR2) continue;
         const cx = pcx + dx;
         const cz = pcz + dz;
-        if (!this.chunks.has(World.chunkKey(cx, cz))) {
-          needed.push({ cx, cz, d2: dx * dx + dz * dz });
+        if (!this.chunks.has(((cx & 0xFFFF) << 16) | (cz & 0xFFFF))) {
+          needed.push({ cx, cz, d2 });
         }
       }
     }
-    needed.sort((a, b) => a.d2 - b.d2);
-    const count = Math.min(maxNewPerFrame, needed.length);
-    for (let i = 0; i < count; i++) {
-      this.getOrCreateChunk(needed[i].cx, needed[i].cz);
+    if (needed.length > 0) {
+      needed.sort((a, b) => a.d2 - b.d2);
+      const count = Math.min(maxNewPerFrame, needed.length);
+      for (let i = 0; i < count; i++) {
+        this.getOrCreateChunk(needed[i].cx, needed[i].cz);
+      }
     }
+    this._streamComplete = needed.length <= maxNewPerFrame;
 
     // Unload distant chunks
     const unloaded = [];
@@ -470,6 +700,106 @@ export class World {
       this.chunkVersion++;
     }
     return unloaded;
+  }
+
+  getCaveEntranceInRegion(crx, crz) {
+    const GRID = 64;
+    let mx, mz;
+    if (crx === 0 && crz === 0) {
+      // Guaranteed scenic open-air cave entrance ~20-34 blocks from spawn, outside the starter village!
+      for (let deg = 15; deg < 375; deg += 30) {
+        const rad = (deg * Math.PI) / 180;
+        const cx = Math.round(Math.cos(rad) * 24);
+        const cz = Math.round(Math.sin(rad) * 24);
+        const h = this.getTerrainHeight(cx, cz);
+        if (h > SEA_LEVEL + 2 && !isInsideAnyVillage(this, cx, cz, SEA_LEVEL, 26)) {
+          mx = cx; mz = cz; break;
+        }
+      }
+      if (mx === undefined) return null;
+    } else {
+      if (hash2D(crx, crz, this.seed + 1701) > 0.65) return null;
+      mx = crx * GRID + 12 + Math.floor(hash2D(crx, crz, this.seed + 1721) * (GRID - 24));
+      mz = crz * GRID + 12 + Math.floor(hash2D(crx, crz, this.seed + 1741) * (GRID - 24));
+      const h = this.getTerrainHeight(mx, mz);
+      if (h <= SEA_LEVEL + 2 || isInsideAnyVillage(this, mx, mz, SEA_LEVEL, 26)) return null;
+    }
+    const startY = this.getTerrainHeight(mx, mz);
+    const dir = hash2D(mx, mz, this.seed + 1777) * Math.PI * 2;
+    return { x: mx, y: startY, z: mz, dir };
+  }
+
+  carveCaveEntrancesInChunk(chunk) {
+    const GRID = 64;
+    const baseX = chunk.cx * CHUNK_SIZE;
+    const baseZ = chunk.cz * CHUNK_SIZE;
+    const crx = Math.floor((baseX + 8) / GRID);
+    const crz = Math.floor((baseZ + 8) / GRID);
+
+    for (let dz = -1; dz <= 1; dz++) {
+      for (let dx = -1; dx <= 1; dx++) {
+        const cave = this.getCaveEntranceInRegion(crx + dx, crz + dz);
+        if (!cave) continue;
+
+        // Bounding box early-out
+        if (baseX + 16 < cave.x - 32 || baseX > cave.x + 32 ||
+            baseZ + 16 < cave.z - 32 || baseZ > cave.z + 32) {
+          continue;
+        }
+
+        // Carve a wide, dramatic, walkable open-air cave mouth sloping down into underground ore caverns
+        let tx = cave.x;
+        let ty = cave.y + 1.4;
+        let tz = cave.z;
+        let angle = cave.dir;
+
+        for (let s = 0; s < 30; s++) {
+          const radius = s < 5 ? 3.8 : (s > 20 ? 3.6 : 2.6);
+          const rCeil = Math.ceil(radius + 1);
+          const cx0 = Math.floor(tx);
+          const cy0 = Math.floor(ty);
+          const cz0 = Math.floor(tz);
+
+          if (cx0 + rCeil >= baseX && cx0 - rCeil < baseX + CHUNK_SIZE &&
+              cz0 + rCeil >= baseZ && cz0 - rCeil < baseZ + CHUNK_SIZE) {
+            for (let bz = cz0 - rCeil; bz <= cz0 + rCeil; bz++) {
+              const lz = bz - baseZ;
+              if (lz < 0 || lz >= CHUNK_SIZE) continue;
+              for (let bx = cx0 - rCeil; bx <= cx0 + rCeil; bx++) {
+                const lx = bx - baseX;
+                if (lx < 0 || lx >= CHUNK_SIZE) continue;
+                for (let by = Math.max(2, cy0 - rCeil); by <= Math.min(CHUNK_HEIGHT - 2, cy0 + rCeil); by++) {
+                  const d = Math.hypot(bx - tx, (by - ty) * 1.12, bz - tz);
+                  const cur = chunk.getLocal(lx, by, lz);
+                  if (d <= radius) {
+                    if (cur !== BLOCK.WATER && cur !== BLOCK.BEDROCK) {
+                      chunk.setLocal(lx, by, lz, BLOCK.AIR);
+                    }
+                  } else if (s < 6 && d <= radius + 1.0 && (cur === BLOCK.DIRT || cur === BLOCK.GRASS)) {
+                    // Expose natural rocky stone rim around the open-air cave mouth!
+                    chunk.setLocal(lx, by, lz, BLOCK.STONE);
+                  }
+                }
+                // Clear any floating flora left right above the carved cave rim
+                for (let by = Math.max(2, cy0 + rCeil - 1); by <= Math.min(CHUNK_HEIGHT - 2, cy0 + rCeil + 3); by++) {
+                  const cur = chunk.getLocal(lx, by, lz);
+                  if (cur === BLOCK.TALL_GRASS || cur === BLOCK.FLOWER_RED || cur === BLOCK.FLOWER_YELLOW || cur === BLOCK.CACTUS) {
+                    if (chunk.getLocal(lx, by - 1, lz) === BLOCK.AIR) {
+                      chunk.setLocal(lx, by, lz, BLOCK.AIR);
+                    }
+                  }
+                }
+              }
+            }
+          }
+
+          angle += Math.sin(s * 0.35 + cave.x) * 0.12;
+          tx += Math.cos(angle) * 1.15;
+          tz += Math.sin(angle) * 1.15;
+          ty = Math.max(5.5, ty - 0.58);
+        }
+      }
+    }
   }
 
   getNearestVillage(px, pz) {

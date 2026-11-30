@@ -14,6 +14,8 @@ export class Player {
   constructor(spawnPos) {
     this.pos = [...spawnPos]; // feet center position [x, y, z]
     this.vel = [0, 0, 0];
+    this.knockbackVel = [0, 0, 0]; // true physics impulse velocity (TNT blasts, zombie hits)
+    this.ridingBoat = null;
     this.yaw = 0;       // radians, 0 looks along -Z
     this.pitch = -0.15; // radians, clamped [-PI/2 + 0.01, PI/2 - 0.01]
     this.onGround = false;
@@ -29,6 +31,119 @@ export class Player {
     this.bobBlend = 0;
     this.landDip = 0;
     this.landVel = 0;
+
+    // Survival stats
+    this.maxHealth = 20;
+    this.health = 20;
+    this.maxHunger = 20;
+    this.hunger = 20;
+    this.saturation = 5.0;
+    this.exhaustion = 0;
+    this.maxAir = 10;
+    this.air = 10;
+    this.drownTimer = 0;
+    this.regenTimer = 0;
+    this.starveTimer = 0;
+    this.hurtCooldown = 0;
+    this.hurtFlash = 0;
+    this.cactusTimer = 0;
+    this.dead = false;
+    this.fallStartY = spawnPos[1];
+    this.wasFalling = false;
+  }
+
+  applyImpulse(ix, iy, iz) {
+    if (this.ridingBoat) {
+      // Transfer shockwave directly to the boat!
+      this.ridingBoat.vx += ix * 0.85;
+      this.ridingBoat.vy += iy * 0.7;
+      this.ridingBoat.vz += iz * 0.85;
+      return;
+    }
+    this.knockbackVel[0] += ix;
+    this.knockbackVel[2] += iz;
+    if (iy > 0) {
+      this.vel[1] = Math.max(this.vel[1], iy);
+      this.onGround = false;
+    }
+  }
+
+  boardBoat(boat) {
+    this.ridingBoat = boat;
+    boat.rider = true;
+    this.flying = false;
+    this.vel = [0, 0, 0];
+    this.knockbackVel = [0, 0, 0];
+    this.wasFalling = false;
+  }
+
+  dismountBoat() {
+    if (!this.ridingBoat) return false;
+    const b = this.ridingBoat;
+    b.rider = false;
+    this.ridingBoat = null;
+    this.pos = [b.x, b.y + 0.9, b.z];
+    this.vel = [b.vx * 0.35, 3.6, b.vz * 0.35];
+    this.onGround = false;
+    return true;
+  }
+
+  takeDamage(amount, sound = null, knockback = null) {
+    if (this.dead || this.hurtCooldown > 0 || amount <= 0) return false;
+    this.health = Math.max(0, this.health - amount);
+    this.hurtCooldown = 0.55;
+    this.hurtFlash = 0.45;
+    if (knockback) {
+      this.applyImpulse(knockback[0], knockback[1], knockback[2]);
+    }
+    if (sound) sound.playHurt();
+    if (this.health <= 0) {
+      this.dead = true;
+      if (this.ridingBoat) this.dismountBoat();
+      this.clearInput();
+    }
+    return true;
+  }
+
+  eatFood(foodDef, sound = null) {
+    if (!foodDef || this.hunger >= this.maxHunger) return false;
+    this.hunger = Math.min(this.maxHunger, this.hunger + (foodDef.food || 2));
+    this.saturation = Math.min(this.hunger, this.saturation + (foodDef.saturation || 2));
+    if (sound) sound.playEat();
+    return true;
+  }
+
+  addExhaustion(amount) {
+    this.exhaustion += amount;
+    while (this.exhaustion >= 4.0) {
+      this.exhaustion -= 4.0;
+      if (this.saturation > 0) {
+        this.saturation = Math.max(0, this.saturation - 1.0);
+      } else if (this.hunger > 0) {
+        this.hunger = Math.max(0, this.hunger - 1);
+      }
+    }
+  }
+
+  respawn(spawnPos) {
+    if (this.ridingBoat) {
+      this.ridingBoat.rider = false;
+      this.ridingBoat = null;
+    }
+    this.pos = [...spawnPos];
+    this.vel = [0, 0, 0];
+    this.knockbackVel = [0, 0, 0];
+    this.health = this.maxHealth;
+    this.hunger = this.maxHunger;
+    this.saturation = 5.0;
+    this.exhaustion = 0;
+    this.air = this.maxAir;
+    this.hurtCooldown = 1.0;
+    this.hurtFlash = 0;
+    this.dead = false;
+    this.fallStartY = spawnPos[1];
+    this.wasFalling = false;
+    this.clearInput();
   }
 
   getEyePos() {
@@ -45,8 +160,8 @@ export class Player {
     ];
   }
 
-  onKeyDown(code) {
-    if (code === 'Space' && !this.keys.has('Space')) {
+  onKeyDown(code, allowFly = true) {
+    if (allowFly && code === 'Space' && !this.keys.has('Space')) {
       const now = performance.now();
       if (now - this.lastSpaceTime < 280) {
         this.flying = !this.flying;
@@ -56,7 +171,7 @@ export class Player {
         this.lastSpaceTime = now;
       }
     }
-    if (code === 'KeyF' && !this.keys.has('KeyF')) {
+    if (allowFly && code === 'KeyF' && !this.keys.has('KeyF')) {
       this.flying = !this.flying;
       this.vel[1] = 0;
     }
@@ -116,9 +231,13 @@ export class Player {
     return px1 > bx && px0 < bx + 1 && py1 > by && py0 < by + 1 && pz1 > bz && pz0 < bz + 1;
   }
 
-  update(dt, world, sound, particles) {
+  update(dt, world, sound, particles, isSurvival = true) {
     // Clamp dt to avoid tunneling on tab switch
     const stepDt = Math.min(dt, 0.05);
+
+    if (this.hurtCooldown > 0) this.hurtCooldown = Math.max(0, this.hurtCooldown - stepDt);
+    if (this.hurtFlash > 0) this.hurtFlash = Math.max(0, this.hurtFlash - stepDt);
+    if (this.dead) return;
 
     const feetBlock = world.getBlock(this.pos[0], this.pos[1] + 0.2, this.pos[2]);
     const eyeBlock = world.getBlock(this.pos[0], this.pos[1] + EYE_HEIGHT, this.pos[2]);
@@ -140,6 +259,46 @@ export class Player {
     if (this.keys.has('KeyD')) moveR += 1;
     if (this.keys.has('KeyA')) moveR -= 1;
 
+    // Riding an Oak Boat: smooth steering, rowing acceleration, and Space/Shift dismount!
+    if (this.ridingBoat) {
+      const b = this.ridingBoat;
+      if (this.keys.has('Space') || this.keys.has('ShiftLeft') || this.keys.has('ShiftRight')) {
+        this.dismountBoat();
+        return;
+      }
+      // Steering with A/D (smooth angular momentum)
+      if (Math.abs(moveR) > 0.05) {
+        b.yawVel -= moveR * 5.2 * stepDt;
+      }
+      // Rowing thrust with W/S (fast on water, slow drag on land)
+      const thrust = b.inWater ? 19.5 : 5.5;
+      if (Math.abs(moveF) > 0.05) {
+        const dirSign = moveF > 0 ? 1 : -0.55;
+        b.vx += Math.sin(b.yaw) * thrust * Math.abs(moveF) * dirSign * stepDt;
+        b.vz += Math.cos(b.yaw) * thrust * Math.abs(moveF) * dirSign * stepDt;
+        b.oarPhase += stepDt * 7.5 * Math.abs(moveF);
+      }
+      // Clamp max boat cruising speed
+      const maxSpd = b.inWater ? 9.2 : 2.2;
+      const curSpd = Math.hypot(b.vx, b.vz);
+      if (curSpd > maxSpd && b.inWater) {
+        b.vx = (b.vx / curSpd) * maxSpd;
+        b.vz = (b.vz / curSpd) * maxSpd;
+      }
+      // Sync player seated inside the boat
+      this.pos[0] = b.x;
+      this.pos[1] = b.y - 0.12;
+      this.pos[2] = b.z;
+      this.vel[0] = b.vx;
+      this.vel[1] = b.vy;
+      this.vel[2] = b.vz;
+      this.onGround = b.onGround;
+      this.sprinting = false;
+      this.wasFalling = false;
+      this.bobBlend *= Math.exp(-10 * stepDt);
+      return;
+    }
+
     const len = Math.hypot(moveF, moveR);
     if (len > 1) {
       moveF /= len;
@@ -151,21 +310,33 @@ export class Player {
     const wishX = -sinY * moveF + cosY * moveR;
     const wishZ = -cosY * moveF - sinY * moveR;
 
-    const sprint = (this.keys.has('ShiftLeft') || this.keys.has('ShiftRight')) && moveF > 0;
+    const canSprint = !isSurvival || this.hunger > 6;
+    const sprint = canSprint && (this.keys.has('ShiftLeft') || this.keys.has('ShiftRight')) && moveF > 0;
     this.sprinting = sprint && len > 0 && !this.inWater;
+
+    // Decay knockback velocity smoothly (slow decay in mid-air so blasts launch you cleanly!)
+    const kbDecay = Math.exp(-(this.onGround || this.inWater ? 7.8 : 1.4) * stepDt);
+    this.knockbackVel[0] *= kbDecay;
+    this.knockbackVel[2] *= kbDecay;
+    if (Math.abs(this.knockbackVel[0]) < 0.05) this.knockbackVel[0] = 0;
+    if (Math.abs(this.knockbackVel[2]) < 0.05) this.knockbackVel[2] = 0;
 
     if (this.flying) {
       const speed = sprint ? FLY_SPEED * 1.65 : FLY_SPEED;
-      this.vel[0] = wishX * speed;
-      this.vel[2] = wishZ * speed;
+      this.vel[0] = wishX * speed + this.knockbackVel[0];
+      this.vel[2] = wishZ * speed + this.knockbackVel[2];
       let vy = 0;
       if (this.keys.has('Space')) vy += FLY_SPEED * 0.85;
       if (this.keys.has('ControlLeft') || this.keys.has('KeyC')) vy -= FLY_SPEED * 0.85;
       this.vel[1] = vy;
     } else if (this.inWater) {
       const speed = 3.2;
-      this.vel[0] = wishX * speed;
-      this.vel[2] = wishZ * speed;
+      let flowX = 0, flowZ = 0;
+      if (world.getWaterFlowDir) {
+        [flowX, flowZ] = world.getWaterFlowDir(this.pos[0], this.pos[1] + 0.2, this.pos[2]);
+      }
+      this.vel[0] = wishX * speed + this.knockbackVel[0] + flowX * 2.4;
+      this.vel[2] = wishZ * speed + this.knockbackVel[2] + flowZ * 2.4;
       if (this.keys.has('Space')) {
         this.vel[1] = 4.2;
       } else {
@@ -173,11 +344,12 @@ export class Player {
       }
     } else {
       const speed = sprint ? SPRINT_SPEED : WALK_SPEED;
-      this.vel[0] = wishX * speed;
-      this.vel[2] = wishZ * speed;
+      this.vel[0] = wishX * speed + this.knockbackVel[0];
+      this.vel[2] = wishZ * speed + this.knockbackVel[2];
       if (this.keys.has('Space') && this.onGround) {
         this.vel[1] = JUMP_SPEED;
         this.onGround = false;
+        if (isSurvival) this.addExhaustion(this.sprinting ? 0.2 : 0.05);
       }
       this.vel[1] = Math.max(this.vel[1] - GRAVITY * stepDt, -36);
     }
@@ -234,6 +406,100 @@ export class Player {
       this.bobPhase += stepDt * (this.sprinting ? 11.5 : 8.2);
     }
 
+    // Survival mode: fall damage, cactus, drowning, hunger & health regeneration
+    if (isSurvival && !this.flying) {
+      // 1. Fall distance & fall damage
+      if (!this.onGround && !this.inWater && this.vel[1] < 0) {
+        if (!this.wasFalling) {
+          this.fallStartY = this.pos[1];
+          this.wasFalling = true;
+        } else if (this.pos[1] > this.fallStartY) {
+          this.fallStartY = this.pos[1];
+        }
+      } else if (this.inWater) {
+        this.wasFalling = false;
+      }
+      if (!wasOnGround && this.onGround && this.wasFalling) {
+        const fallDist = this.fallStartY - this.pos[1];
+        this.wasFalling = false;
+        if (fallDist > 3.6) {
+          const dmg = Math.floor(fallDist - 3.0);
+          if (dmg > 0) this.takeDamage(dmg, sound);
+        }
+      }
+
+      // 2. Cactus contact damage
+      const cx0 = Math.floor(this.pos[0] - PLAYER_HALF_W - 0.06);
+      const cx1 = Math.floor(this.pos[0] + PLAYER_HALF_W + 0.06);
+      const cz0 = Math.floor(this.pos[2] - PLAYER_HALF_W - 0.06);
+      const cz1 = Math.floor(this.pos[2] + PLAYER_HALF_W + 0.06);
+      const cy = Math.floor(this.pos[1] + 0.5);
+      let nearCactus = false;
+      for (let bx = cx0; bx <= cx1 && !nearCactus; bx++) {
+        for (let bz = cz0; bz <= cz1 && !nearCactus; bz++) {
+          if (world.getBlock(bx, cy, bz) === BLOCK.CACTUS || world.getBlock(bx, cy + 1, bz) === BLOCK.CACTUS) {
+            nearCactus = true;
+          }
+        }
+      }
+      if (nearCactus) {
+        this.cactusTimer += stepDt;
+        if (this.cactusTimer >= 0.5) {
+          this.cactusTimer = 0;
+          this.takeDamage(1, sound);
+        }
+      } else {
+        this.cactusTimer = 0.4;
+      }
+
+      // 3. Underwater air & drowning
+      if (this.headUnderwater) {
+        this.air = Math.max(0, this.air - stepDt * 0.75);
+        if (this.air <= 0) {
+          this.drownTimer += stepDt;
+          if (this.drownTimer >= 1.1) {
+            this.drownTimer = 0;
+            this.takeDamage(2, sound);
+          }
+        }
+      } else {
+        this.air = Math.min(this.maxAir, this.air + stepDt * 3.5);
+        this.drownTimer = 0;
+      }
+
+      // 4. Movement exhaustion -> Hunger drain
+      const hSpeedNow = Math.hypot(this.vel[0], this.vel[2]);
+      if (hSpeedNow > 0.3) {
+        const rate = this.sprinting ? 0.14 : (this.inWater ? 0.06 : 0.025);
+        this.addExhaustion(rate * stepDt);
+      }
+
+      // 5. Natural Health Regeneration (hunger >= 18) or Starvation (hunger === 0)
+      if (this.hunger >= 18 && this.health < this.maxHealth && this.health > 0) {
+        this.regenTimer += stepDt;
+        if (this.regenTimer >= 2.2) {
+          this.regenTimer = 0;
+          this.health = Math.min(this.maxHealth, this.health + 1);
+          this.addExhaustion(1.5);
+        }
+      } else {
+        this.regenTimer = 0;
+      }
+
+      if (this.hunger <= 0 && this.health > 1) {
+        this.starveTimer += stepDt;
+        if (this.starveTimer >= 3.2) {
+          this.starveTimer = 0;
+          this.takeDamage(1, sound);
+        }
+      } else {
+        this.starveTimer = 0;
+      }
+    } else {
+      this.wasFalling = false;
+      this.air = this.maxAir;
+    }
+
     // Footstep sound & sprint dust when walking on ground
     if (this.onGround && !this.flying && len > 0) {
       this.stepTimer += stepDt * (sprint ? 1.45 : 1.0);
@@ -255,7 +521,7 @@ export class Player {
    * 3D DDA Voxel Raycast (Amanatides & Woo)
    * Returns { x, y, z, nx, ny, nz, blockId } or null
    */
-  raycast(world, maxDist = 7.0) {
+  raycast(world, maxDist = 7.0, hitLiquids = false) {
     const origin = this.getEyePos();
     const dir = this.getForwardDir();
 
@@ -286,7 +552,7 @@ export class Player {
 
     while (dist <= maxDist) {
       const b = world.getBlock(x, y, z);
-      if (b !== BLOCK.AIR && !isBlockLiquid(b)) {
+      if (b !== BLOCK.AIR && (hitLiquids || !isBlockLiquid(b))) {
         return { x, y, z, nx, ny, nz, blockId: b };
       }
 

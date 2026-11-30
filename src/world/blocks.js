@@ -29,6 +29,8 @@ export const BLOCK = {
   FLOWER_RED: 25,
   FLOWER_YELLOW: 26,
   TORCH: 27,
+  BED: 28,
+  CRAFTING_TABLE: 29,
 };
 
 // Texture tile indices in the 16x16 atlas (tile 0..255)
@@ -71,6 +73,12 @@ export const TEX = {
   PARTICLE_FLAME: 35,
   PARTICLE_SPLASH: 36,
   PARTICLE_SPARK: 37,
+  BED_TOP: 38,
+  BED_SIDE: 39,
+  CRAFTING_TOP: 40,
+  CRAFTING_SIDE: 41,
+  IRON_MAT: 42,
+  DIAMOND_MAT: 43,
 };
 
 export const BLOCK_DEFS = {
@@ -183,7 +191,7 @@ export const BLOCK_DEFS = {
     sound: 'grass',
   },
   [BLOCK.CACTUS]: {
-    id: BLOCK.CACTUS, name: '仙人掌', solid: true, transparent: false,
+    id: BLOCK.CACTUS, name: '仙人掌', solid: true, transparent: false, needsSupport: true,
     textures: { top: TEX.CACTUS_TOP, bottom: TEX.CACTUS_TOP, side: TEX.CACTUS_SIDE },
     sound: 'grass',
   },
@@ -193,24 +201,36 @@ export const BLOCK_DEFS = {
     sound: 'stone',
   },
   [BLOCK.TALL_GRASS]: {
-    id: BLOCK.TALL_GRASS, name: '野草', solid: false, transparent: true, cross: true,
+    id: BLOCK.TALL_GRASS, name: '野草', solid: false, transparent: true, cross: true, needsSupport: true,
     textures: { top: TEX.TALL_GRASS, bottom: TEX.TALL_GRASS, side: TEX.TALL_GRASS },
     sound: 'grass',
   },
   [BLOCK.FLOWER_RED]: {
-    id: BLOCK.FLOWER_RED, name: '罌粟花', solid: false, transparent: true, cross: true,
+    id: BLOCK.FLOWER_RED, name: '罌粟花', solid: false, transparent: true, cross: true, needsSupport: true,
     textures: { top: TEX.FLOWER_RED, bottom: TEX.FLOWER_RED, side: TEX.FLOWER_RED },
     sound: 'grass',
   },
   [BLOCK.FLOWER_YELLOW]: {
-    id: BLOCK.FLOWER_YELLOW, name: '蒲公英', solid: false, transparent: true, cross: true,
+    id: BLOCK.FLOWER_YELLOW, name: '蒲公英', solid: false, transparent: true, cross: true, needsSupport: true,
     textures: { top: TEX.FLOWER_YELLOW, bottom: TEX.FLOWER_YELLOW, side: TEX.FLOWER_YELLOW },
     sound: 'grass',
   },
   [BLOCK.TORCH]: {
-    id: BLOCK.TORCH, name: '火把', solid: false, transparent: true, cross: true, emissive: true,
+    id: BLOCK.TORCH, name: '火把', solid: false, transparent: true, cross: true, emissive: true, needsSupport: true,
     textures: { top: TEX.TORCH, bottom: TEX.TORCH, side: TEX.TORCH },
     sound: 'wood',
+  },
+  [BLOCK.BED]: {
+    id: BLOCK.BED, name: '床', solid: true, transparent: true, customMesh: 'bed', needsSupport: true,
+    textures: { top: TEX.BED_TOP, bottom: TEX.OAK_PLANKS, side: TEX.BED_SIDE },
+    sound: 'wood',
+    hardness: 0.4, tool: 'axe',
+  },
+  [BLOCK.CRAFTING_TABLE]: {
+    id: BLOCK.CRAFTING_TABLE, name: '工作台', solid: true, transparent: false,
+    textures: { top: TEX.CRAFTING_TOP, bottom: TEX.OAK_PLANKS, side: TEX.CRAFTING_SIDE },
+    sound: 'wood',
+    hardness: 1.5, tool: 'axe',
   },
 };
 
@@ -222,7 +242,7 @@ export const DEFAULT_HOTBAR = [
   BLOCK.OAK_PLANKS,
   BLOCK.OAK_LOG,
   BLOCK.BRICKS,
-  BLOCK.GLASS,
+  BLOCK.BED,
   BLOCK.TORCH,
   BLOCK.TNT,
 ];
@@ -242,9 +262,11 @@ export const PALETTE_BLOCKS = [
   BLOCK.BRICKS,
   BLOCK.GLASS,
   BLOCK.GLOWSTONE,
+  BLOCK.BED,
   BLOCK.TORCH,
   BLOCK.TNT,
   BLOCK.BOOKSHELF,
+  BLOCK.CRAFTING_TABLE,
   BLOCK.SNOW,
   BLOCK.GOLD_BLOCK,
   BLOCK.DIAMOND_ORE,
@@ -280,6 +302,11 @@ export function isBlockEmissive(id) {
 export function isBlockCross(id) {
   const def = BLOCK_DEFS[id];
   return def ? !!def.cross : false;
+}
+
+export function blockNeedsSupport(id) {
+  const def = BLOCK_DEFS[id];
+  return def ? !!def.needsSupport : false;
 }
 
 export function getFaceTexture(id, faceDir) {

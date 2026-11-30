@@ -25,6 +25,7 @@ const BLOCK_MAP_COLORS = {
   [BLOCK.GOLD_BLOCK]: [246, 206, 54],
   [BLOCK.OBSIDIAN]: [36, 24, 52],
   [BLOCK.BOOKSHELF]: [152, 110, 64],
+  [BLOCK.BED]: [204, 42, 46],
 };
 
 export class Minimap {
