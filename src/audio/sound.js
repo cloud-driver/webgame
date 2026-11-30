@@ -1,0 +1,195 @@
+// Procedural Web Audio API sound synthesizer (zero external audio files needed)
+
+export class SoundEngine {
+  constructor() {
+    this.ctx = null;
+    this.muted = false;
+  }
+
+  ensureContext() {
+    if (this.muted) return null;
+    if (!this.ctx) {
+      const AudioCtx = window.AudioContext || window.webkitAudioContext;
+      if (!AudioCtx) return null;
+      this.ctx = new AudioCtx();
+    }
+    if (this.ctx.state === 'suspended') {
+      this.ctx.resume().catch(() => {});
+    }
+    return this.ctx;
+  }
+
+  playNoiseBurst(duration, freq, q, gainPeak, type = 'bandpass') {
+    const ctx = this.ensureContext();
+    if (!ctx) return;
+
+    const now = ctx.currentTime;
+    const bufferSize = Math.max(1, Math.floor(ctx.sampleRate * duration));
+    const buffer = ctx.createBuffer(1, bufferSize, ctx.sampleRate);
+    const data = buffer.getChannelData(0);
+    for (let i = 0; i < bufferSize; i++) {
+      data[i] = (Math.random() * 2 - 1) * Math.pow(1 - i / bufferSize, 1.5);
+    }
+
+    const src = ctx.createBufferSource();
+    src.buffer = buffer;
+
+    const filter = ctx.createBiquadFilter();
+    filter.type = type;
+    filter.frequency.setValueAtTime(freq, now);
+    filter.Q.setValueAtTime(q, now);
+
+    const gain = ctx.createGain();
+    gain.gain.setValueAtTime(gainPeak, now);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + duration);
+
+    src.connect(filter);
+    filter.connect(gain);
+    gain.connect(ctx.destination);
+    src.start(now);
+  }
+
+  playBreak(material = 'stone') {
+    const jitter = 0.9 + Math.random() * 0.2;
+    if (material === 'glass') {
+      this.playNoiseBurst(0.14, 2400 * jitter, 3.0, 0.16, 'highpass');
+      return;
+    }
+    if (material === 'grass' || material === 'dirt' || material === 'sand') {
+      this.playNoiseBurst(0.11, 520 * jitter, 1.2, 0.18);
+      return;
+    }
+    if (material === 'wood') {
+      this.playNoiseBurst(0.10, 420 * jitter, 2.2, 0.22);
+      return;
+    }
+    // stone
+    this.playNoiseBurst(0.11, 880 * jitter, 1.8, 0.20);
+  }
+
+  playPlace(material = 'stone') {
+    const ctx = this.ensureContext();
+    if (!ctx) return;
+    const now = ctx.currentTime;
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+
+    const baseFreq = material === 'wood' ? 180 : material === 'glass' ? 520 : 145;
+    osc.type = material === 'glass' ? 'sine' : 'triangle';
+    osc.frequency.setValueAtTime(baseFreq * (0.95 + Math.random() * 0.1), now);
+    osc.frequency.exponentialRampToValueAtTime(baseFreq * 0.55, now + 0.08);
+
+    gain.gain.setValueAtTime(0.16, now);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.09);
+
+    osc.connect(gain);
+    gain.connect(ctx.destination);
+    osc.start(now);
+    osc.stop(now + 0.09);
+
+    this.playNoiseBurst(0.06, 600, 1.4, 0.08);
+  }
+
+  playStep(material = 'grass') {
+    const jitter = 0.85 + Math.random() * 0.3;
+    const freq = material === 'stone' ? 680 : material === 'wood' ? 380 : 420;
+    this.playNoiseBurst(0.06, freq * jitter, 1.4, 0.055);
+  }
+
+  playSplash() {
+    this.playNoiseBurst(0.22, 700, 0.9, 0.14, 'lowpass');
+  }
+
+  playFuse() {
+    this.playNoiseBurst(0.45, 2200, 2.0, 0.12, 'bandpass');
+  }
+
+  playExplosion() {
+    const ctx = this.ensureContext();
+    if (!ctx) return;
+    const now = ctx.currentTime;
+    // Deep sub-bass boom
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(110, now);
+    osc.frequency.exponentialRampToValueAtTime(24, now + 0.55);
+    gain.gain.setValueAtTime(0.45, now);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.6);
+    osc.connect(gain);
+    gain.connect(ctx.destination);
+    osc.start(now);
+    osc.stop(now + 0.62);
+
+    // Crackle blast noise
+    this.playNoiseBurst(0.65, 340, 0.7, 0.35, 'lowpass');
+  }
+
+  playMobHurt(type) {
+    const ctx = this.ensureContext();
+    if (!ctx) return;
+    const now = ctx.currentTime;
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    if (type === 'villager') {
+      // Classic nasal "Hmm!" villager sound
+      osc.type = 'sawtooth';
+      osc.frequency.setValueAtTime(195, now);
+      osc.frequency.linearRampToValueAtTime(220, now + 0.08);
+      osc.frequency.linearRampToValueAtTime(175, now + 0.22);
+      gain.gain.setValueAtTime(0.09, now);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.24);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start(now);
+      osc.stop(now + 0.25);
+      return;
+    }
+    if (type === 'cow') {
+      osc.type = 'sawtooth';
+      osc.frequency.setValueAtTime(135, now);
+      osc.frequency.exponentialRampToValueAtTime(92, now + 0.32);
+      gain.gain.setValueAtTime(0.11, now);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.34);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start(now);
+      osc.stop(now + 0.35);
+      return;
+    }
+    if (type === 'chicken') {
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(680, now);
+      osc.frequency.exponentialRampToValueAtTime(420, now + 0.11);
+      gain.gain.setValueAtTime(0.10, now);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.12);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start(now);
+      osc.stop(now + 0.13);
+      return;
+    }
+    if (type === 'zombie') {
+      osc.type = 'sawtooth';
+      osc.frequency.setValueAtTime(115, now);
+      osc.frequency.exponentialRampToValueAtTime(68, now + 0.35);
+      gain.gain.setValueAtTime(0.12, now);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.38);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start(now);
+      osc.stop(now + 0.40);
+      return;
+    }
+    osc.type = type === 'pig' ? 'sawtooth' : 'triangle';
+    const f0 = type === 'pig' ? 420 : 280;
+    osc.frequency.setValueAtTime(f0, now);
+    osc.frequency.exponentialRampToValueAtTime(f0 * 0.65, now + 0.16);
+    gain.gain.setValueAtTime(0.11, now);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.18);
+    osc.connect(gain);
+    gain.connect(ctx.destination);
+    osc.start(now);
+    osc.stop(now + 0.19);
+  }
+}

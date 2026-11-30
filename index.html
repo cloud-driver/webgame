@@ -1,0 +1,120 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>WebGPU Craft — 3D 方塊沙盒遊戲</title>
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <canvas id="gpu-canvas"></canvas>
+
+  <!-- Crosshair -->
+  <div id="crosshair" aria-hidden="true"></div>
+
+  <!-- Debug / Status HUD (F3 to toggle) -->
+  <div id="debug-hud">
+    <div class="hud-title">WebGPU Craft</div>
+    <div id="hud-stats"></div>
+  </div>
+
+  <!-- Live Top-Right Minimap (M to toggle) -->
+  <div id="minimap-wrap">
+    <span class="compass-n">N</span>
+    <canvas id="minimap-canvas" width="136" height="136"></canvas>
+  </div>
+
+  <!-- Toast Notification -->
+  <div id="toast" class="hidden"></div>
+
+  <!-- Bottom Hotbar -->
+  <div id="hotbar-wrap">
+    <div id="block-label">草地</div>
+    <div id="hotbar"></div>
+    <div class="hotbar-hint"><b>E</b> 圖鑑 · <b>F</b> 飛行 · <b>V</b> 傳送村莊 · <b>T</b> 時段 · <b>M</b> 地圖 · <b>Z</b> 望遠鏡</div>
+  </div>
+
+  <!-- Creative Block Palette Modal (E key) -->
+  <div id="inventory-modal" class="overlay hidden">
+    <div class="panel inventory-panel">
+      <div class="panel-header">
+        <h2>方塊圖鑑（點擊放入目前快捷欄）</h2>
+        <button id="btn-close-inv" class="btn-icon" title="關閉 (E)">✕</button>
+      </div>
+      <div id="inventory-grid"></div>
+    </div>
+  </div>
+
+  <!-- Start / Pause Menu Overlay -->
+  <div id="menu-overlay" class="overlay">
+    <div class="panel menu-panel">
+      <div class="logo-row">
+        <span class="badge">WebGPU</span>
+        <h1>WebGPU Craft</h1>
+      </div>
+      <p class="subtitle">原生 WebGPU + WGSL 驅動的 3D 體素沙盒世界</p>
+
+      <button id="btn-play" class="btn-primary">開始探索</button>
+
+      <div class="settings-grid">
+        <label class="setting-item">
+          <span>視野距離：<strong id="val-rd">5</strong> 區塊</span>
+          <input id="opt-rd" type="range" min="3" max="8" step="1" value="5" />
+        </label>
+        <label class="setting-item">
+          <span>視角 FOV：<strong id="val-fov">75</strong>°</span>
+          <input id="opt-fov" type="range" min="60" max="100" step="5" value="75" />
+        </label>
+        <label class="setting-item">
+          <span>晝夜速度</span>
+          <select id="opt-time-speed">
+            <option value="0">靜止</option>
+            <option value="1" selected>正常</option>
+            <option value="4">快速</option>
+          </select>
+        </label>
+        <label class="setting-item checkbox-row">
+          <input id="opt-sound" type="checkbox" checked />
+          <span>啟用合成音效</span>
+        </label>
+      </div>
+
+      <div class="seed-box">
+        <label for="opt-seed">世界種子碼 (Seed)</label>
+        <div class="seed-row">
+          <input id="opt-seed" type="text" placeholder="輸入數字或文字種子" autocomplete="off" />
+          <button id="btn-apply-seed" class="btn-seed">套用</button>
+          <button id="btn-random-seed" class="btn-seed btn-seed-accent" title="產生隨機新世界">🎲 隨機</button>
+        </div>
+      </div>
+
+      <div class="controls-box">
+        <div><kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd> 移動</div>
+        <div><kbd>Space</kbd> 跳躍 / 連按飛行</div>
+        <div><kbd>Shift</kbd> 衝刺 · <kbd>C</kbd> 下降</div>
+        <div><kbd>左鍵</kbd> 破壞 · <kbd>右鍵</kbd> 放置</div>
+        <div><kbd>1-9</kbd> / 滾輪 切換方塊</div>
+        <div><kbd>Q</kbd> / 中鍵 吸取目標方塊</div>
+        <div><kbd>E</kbd> 方塊圖鑑 · <kbd>T</kbd> 切換時段</div>
+        <div><kbd>F</kbd> 切換飛行 · <kbd>F3</kbd> 除錯面板</div>
+        <div><kbd>M</kbd> 小地圖 · <kbd>Z</kbd> 望遠鏡 · <kbd>V</kbd> 傳送村莊</div>
+      </div>
+
+      <div class="menu-actions">
+        <button id="btn-reset-world" class="btn-secondary">重置世界修改</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- WebGPU Unsupported Fallback -->
+  <div id="error-overlay" class="overlay hidden">
+    <div class="panel error-panel">
+      <h2>無法啟動 WebGPU</h2>
+      <p id="error-message">您的瀏覽器目前不支援 WebGPU。</p>
+      <p class="error-tip">請使用最新版 Google Chrome、Microsoft Edge 或 Safari，並確認硬體加速已開啟。</p>
+    </div>
+  </div>
+
+  <script type="module" src="src/main.js"></script>
+</body>
+</html>
