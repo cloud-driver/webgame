@@ -13,6 +13,7 @@ import { Player } from './player/player.js';
 import { SoundEngine } from './audio/sound.js';
 import { HUD } from './ui/hud.js';
 import { Minimap } from './ui/minimap.js';
+import { WorldMap } from './ui/worldMap.js';
 import { TouchControls, detectTouchDevice } from './ui/touchControls.js';
 import { Inventory } from './game/inventory.js';
 import { StorageManager } from './game/storage.js';
@@ -195,6 +196,7 @@ async function main() {
 
   const clearTransientWorldEntities = () => {
     homeBedSpawn = null;
+    worldMap?.clearCache();
     entities.clear();
     lights.flashes.length = 0;
     particles.particles.length = 0;
@@ -229,6 +231,23 @@ async function main() {
   };
 
   let touchControls = null;
+  let worldMap = null;
+
+  const closeWorldMap = (resume = true) => {
+    if (!worldMap?.open) return;
+    worldMap.setOpen(false);
+    if (resume && !player.dead) requestLock();
+  };
+
+  const openWorldMap = () => {
+    if (player.dead) return;
+    setPlayingState(false);
+    player.clearInput();
+    hud.setInventoryOpen(false);
+    hud.setMenuVisible(false, true);
+    document.exitPointerLock?.();
+    worldMap?.setOpen(true, world, player, () => homeBedSpawn);
+  };
 
   const setPlayingState = (playing) => {
     isPlaying = playing;
@@ -246,6 +265,7 @@ async function main() {
     setPlayingState(true);
     hud.setMenuVisible(false, true);
     hud.setInventoryOpen(false);
+    worldMap?.setOpen(false);
     if (touchControls?.isTouch) return;
     try {
       const res = canvas.requestPointerLock?.();
@@ -400,13 +420,63 @@ async function main() {
       setPlayingState(true);
       hud.setMenuVisible(false, true);
       hud.setInventoryOpen(false);
+      worldMap?.setOpen(false);
     } else {
       setPlayingState(false);
       player.clearInput();
-      if (!hud.inventoryOpen) {
+      if (!hud.inventoryOpen && !worldMap?.open) {
         hud.setMenuVisible(true, hasStarted);
       }
     }
+  });
+
+  worldMap = new WorldMap({
+    onClose: () => closeWorldMap(true),
+    onTeleportMarker: (marker) => {
+      const extra = marker.extra;
+      if (!extra) return;
+      if (extra.kind === 'village' && extra.village) {
+        const v = extra.village;
+        const tx = v.x + 4.5, tz = v.z + 4.5;
+        const ty = Math.max(v.y, world.getTerrainHeight(Math.floor(tx), Math.floor(tz))) + 2.5;
+        player.pos = [tx, ty, tz];
+        player.vel = [0, 0, 0];
+        const unloaded = world.updateLoadedChunks(tx, tz, 3, 64);
+        for (const ch of unloaded) renderer.destroyChunkBuffers(ch);
+        remeshDirtyChunksImmediate();
+        entities.spawnVillagersAt(world, v);
+        hud.showToast(`🏘️ 已傳送至村莊 (${v.x}, ${v.z})`);
+      } else if (extra.kind === 'landmark' && extra.landmark) {
+        const lm = extra.landmark;
+        const standX = lm.x + 0.5;
+        const standZ = lm.z + lm.radius + 2.5;
+        const groundY = Math.max(lm.y, world.getTerrainHeight(Math.floor(standX), Math.floor(standZ)));
+        player.pos = [standX, groundY + 2.2, standZ];
+        player.vel = [0, 0, 0];
+        player.yaw = 0;
+        player.pitch = -0.12;
+        const unloaded = world.updateLoadedChunks(standX, standZ, 3, 64);
+        for (const ch of unloaded) renderer.destroyChunkBuffers(ch);
+        remeshDirtyChunksImmediate();
+        hud.showToast(`${lm.icon} 已傳送至：${lm.name} (${lm.x}, ${lm.z})`, 2400);
+      } else if (extra.kind === 'bed' && extra.pos) {
+        player.pos = [...extra.pos];
+        player.vel = [0, 0, 0];
+        const unloaded = world.updateLoadedChunks(extra.pos[0], extra.pos[2], 3, 64);
+        for (const ch of unloaded) renderer.destroyChunkBuffers(ch);
+        remeshDirtyChunksImmediate();
+        hud.showToast('🛏️ 已傳送回重生床點');
+      }
+      closeWorldMap(true);
+    },
+  });
+
+  // Clicking top-right minimap opens the interactive World Map
+  document.getElementById('minimap-wrap')?.addEventListener('click', (e) => {
+    e.stopPropagation();
+    if (!hasStarted || player.dead) return;
+    if (worldMap.open) closeWorldMap(true);
+    else openWorldMap();
   });
 
   const teleportToNextLandmark = () => {
@@ -445,6 +515,11 @@ async function main() {
     }
 
     if (e.code === 'Escape') {
+      if (worldMap?.open) {
+        e.preventDefault();
+        closeWorldMap(true);
+        return;
+      }
       if (hud.inventoryOpen) {
         e.preventDefault();
         hud.setInventoryOpen(false);
@@ -457,6 +532,16 @@ async function main() {
         hud.setMenuVisible(true, hasStarted);
         return;
       }
+    }
+
+    if (e.code === 'KeyN') {
+      e.preventDefault();
+      if (worldMap?.open) {
+        closeWorldMap(true);
+      } else if (isPlaying) {
+        openWorldMap();
+      }
+      return;
     }
 
     if (e.code === 'KeyE') {
@@ -1186,12 +1271,13 @@ async function main() {
       player.yaw += dt * 0.08;
     }
 
-    // Always handle survival death transition even if killed while inventory/crafting is open (prevents UI soft-lock!)
+    // Always handle survival death transition even if killed while inventory/map is open (prevents UI soft-lock!)
     if (player.dead && !wasDead) {
       wasDead = true;
       setPlayingState(false);
       resetMining();
       hud.setInventoryOpen(false);
+      worldMap?.setOpen(false);
       hud.setMenuVisible(false, true);
       document.exitPointerLock?.();
       hud.setDeathVisible(true, player.lastDeathReason);

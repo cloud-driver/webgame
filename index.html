@@ -23,10 +23,11 @@
     <div id="hud-stats"></div>
   </div>
 
-  <!-- Live Top-Right Minimap (M to toggle) -->
-  <div id="minimap-wrap">
+  <!-- Live Top-Right Minimap (M to toggle, click or N for World Map) -->
+  <div id="minimap-wrap" title="點擊開啟大地圖 (N)">
     <span class="compass-n">N</span>
     <canvas id="minimap-canvas" width="146" height="146"></canvas>
+    <span class="minimap-hint">N 大地圖</span>
   </div>
 
   <!-- Sleep Fade Overlay -->
@@ -48,7 +49,7 @@
       </div>
     </div>
     <div id="hotbar"></div>
-    <div class="hotbar-hint"><b>E</b> 背包/合成 · <b>右鍵工作台</b> 3×3 合成 · <b>V</b> 村莊 · <b>G</b> 探索建築 · <b>T</b> 時段 · <b>M</b> 地圖</div>
+    <div class="hotbar-hint"><b>E</b> 背包/合成 · <b>V</b> 村莊 · <b>G</b> 探索建築 · <b>N</b> 大地圖 · <b>T</b> 時段 · <b>M</b> 小地圖</div>
   </div>
 
   <!-- Mobile Touch Controls (shown on touch devices while playing) -->
@@ -127,6 +128,25 @@
   <!-- Floating Cursor Held Item (while managing inventory) -->
   <div id="cursor-item" class="hidden" aria-hidden="true"></div>
 
+  <!-- Interactive Tile-Cached World Map Modal (N key / Click Minimap) -->
+  <div id="worldmap-modal" class="overlay hidden" role="dialog" aria-modal="true" aria-label="世界大地圖">
+    <div class="panel worldmap-panel">
+      <div class="panel-header worldmap-toolbar">
+        <div class="worldmap-controls">
+          <button id="btn-wm-center" class="inv-tab" type="button" title="回到玩家位置">🎯 定位</button>
+          <button id="btn-wm-zoom-in" class="inv-tab" type="button" title="放大">＋</button>
+          <button id="btn-wm-zoom-out" class="inv-tab" type="button" title="縮小">－</button>
+          <span class="worldmap-legend">🏘️ 村莊 · 🏜️ 遺跡（點擊圖示可直接傳送）</span>
+        </div>
+        <button id="btn-close-worldmap" class="btn-icon" title="關閉 (N / ESC)">✕</button>
+      </div>
+      <div class="worldmap-canvas-wrap">
+        <canvas id="worldmap-canvas"></canvas>
+      </div>
+      <div id="worldmap-coords" class="worldmap-coords">拖曳平移 · 滾輪縮放 · 點擊地標圖示傳送</div>
+    </div>
+  </div>
+
   <!-- Death / Respawn Overlay -->
   <div id="death-overlay" class="overlay hidden" role="dialog" aria-modal="true" aria-label="陣亡提示">
     <div class="panel death-panel">
@@ -198,7 +218,7 @@
         <div><kbd>Q</kbd> / 中鍵 吸取目標方塊</div>
         <div><kbd>E</kbd> 背包與合成 · <kbd>T</kbd> 切換時段</div>
         <div><kbd>F</kbd> 切換飛行 · <kbd>F3</kbd> 除錯面板</div>
-        <div class="ctrl-nowrap"><kbd>M</kbd> 小地圖 · <kbd>Z</kbd> 望遠鏡 · <kbd>V</kbd> 村莊 · <kbd>G</kbd> 探索建築</div>
+        <div class="ctrl-nowrap"><kbd>N</kbd> 大地圖 · <kbd>M</kbd> 小地圖 · <kbd>V</kbd> 村莊 · <kbd>G</kbd> 建築</div>
       </div>
 
       <div class="menu-actions">
