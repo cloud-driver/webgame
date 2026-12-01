@@ -48,6 +48,7 @@ export class Player {
     this.hurtFlash = 0;
     this.cactusTimer = 0;
     this.dead = false;
+    this.lastDeathReason = '你在生存冒險中耗盡了生命值。';
     this.fallStartY = spawnPos[1];
     this.wasFalling = false;
   }
@@ -77,22 +78,41 @@ export class Player {
     this.wasFalling = false;
   }
 
-  dismountBoat() {
+  dismountBoat(world = null) {
     if (!this.ridingBoat) return false;
     const b = this.ridingBoat;
     b.rider = false;
     this.ridingBoat = null;
-    this.pos = [b.x, b.y + 0.9, b.z];
-    this.vel = [b.vx * 0.35, 3.6, b.vz * 0.35];
+    // Pick a safe dismount position (avoid clipping into low bridge ceilings)
+    const candidates = [
+      [b.x, b.y + 0.85, b.z],
+      [b.x, b.y + 0.35, b.z],
+      [b.x + 1.0, b.y + 0.4, b.z],
+      [b.x - 1.0, b.y + 0.4, b.z],
+      [b.x, b.y + 0.4, b.z + 1.0],
+      [b.x, b.y + 0.4, b.z - 1.0],
+    ];
+    let chosen = candidates[0];
+    if (world) {
+      for (const c of candidates) {
+        if (!this.aabbCollides(world, c[0], c[1], c[2])) {
+          chosen = c;
+          break;
+        }
+      }
+    }
+    this.pos = [chosen[0], chosen[1], chosen[2]];
+    this.vel = [b.vx * 0.35, world && this.aabbCollides(world, chosen[0], chosen[1] + 0.35, chosen[2]) ? 0 : 3.2, b.vz * 0.35];
     this.onGround = false;
     return true;
   }
 
-  takeDamage(amount, sound = null, knockback = null) {
+  takeDamage(amount, sound = null, knockback = null, reason = null) {
     if (this.dead || this.hurtCooldown > 0 || amount <= 0) return false;
     this.health = Math.max(0, this.health - amount);
     this.hurtCooldown = 0.55;
     this.hurtFlash = 0.45;
+    if (reason) this.lastDeathReason = reason;
     if (knockback) {
       this.applyImpulse(knockback[0], knockback[1], knockback[2]);
     }
@@ -263,40 +283,42 @@ export class Player {
     if (this.ridingBoat) {
       const b = this.ridingBoat;
       if (this.keys.has('Space') || this.keys.has('ShiftLeft') || this.keys.has('ShiftRight')) {
-        this.dismountBoat();
+        this.dismountBoat(world);
+      } else {
+        // Steering with A/D (smooth angular momentum)
+        if (Math.abs(moveR) > 0.05) {
+          b.yawVel -= moveR * 5.2 * stepDt;
+        }
+        // Rowing thrust with W/S (fast on water, slow drag on land)
+        const thrust = b.inWater ? 19.5 : 5.5;
+        if (Math.abs(moveF) > 0.05) {
+          const dirSign = moveF > 0 ? 1 : -0.55;
+          b.vx += Math.sin(b.yaw) * thrust * Math.abs(moveF) * dirSign * stepDt;
+          b.vz += Math.cos(b.yaw) * thrust * Math.abs(moveF) * dirSign * stepDt;
+          b.oarPhase += stepDt * 7.5 * Math.abs(moveF);
+        }
+        // Clamp max boat cruising speed
+        const maxSpd = b.inWater ? 9.2 : 2.2;
+        const curSpd = Math.hypot(b.vx, b.vz);
+        if (curSpd > maxSpd && b.inWater) {
+          b.vx = (b.vx / curSpd) * maxSpd;
+          b.vz = (b.vz / curSpd) * maxSpd;
+        }
+        // Sync player seated inside the boat
+        this.pos[0] = b.x;
+        this.pos[1] = b.y - 0.12;
+        this.pos[2] = b.z;
+        this.vel[0] = b.vx;
+        this.vel[1] = b.vy;
+        this.vel[2] = b.vz;
+        this.onGround = b.onGround;
+        this.sprinting = false;
+        this.wasFalling = false;
+        this.bobBlend *= Math.exp(-10 * stepDt);
+        // Still update survival vitals (air, regen, hunger, void) while seated in boat!
+        this.updateSurvivalVitals(stepDt, world, sound, isSurvival, false);
         return;
       }
-      // Steering with A/D (smooth angular momentum)
-      if (Math.abs(moveR) > 0.05) {
-        b.yawVel -= moveR * 5.2 * stepDt;
-      }
-      // Rowing thrust with W/S (fast on water, slow drag on land)
-      const thrust = b.inWater ? 19.5 : 5.5;
-      if (Math.abs(moveF) > 0.05) {
-        const dirSign = moveF > 0 ? 1 : -0.55;
-        b.vx += Math.sin(b.yaw) * thrust * Math.abs(moveF) * dirSign * stepDt;
-        b.vz += Math.cos(b.yaw) * thrust * Math.abs(moveF) * dirSign * stepDt;
-        b.oarPhase += stepDt * 7.5 * Math.abs(moveF);
-      }
-      // Clamp max boat cruising speed
-      const maxSpd = b.inWater ? 9.2 : 2.2;
-      const curSpd = Math.hypot(b.vx, b.vz);
-      if (curSpd > maxSpd && b.inWater) {
-        b.vx = (b.vx / curSpd) * maxSpd;
-        b.vz = (b.vz / curSpd) * maxSpd;
-      }
-      // Sync player seated inside the boat
-      this.pos[0] = b.x;
-      this.pos[1] = b.y - 0.12;
-      this.pos[2] = b.z;
-      this.vel[0] = b.vx;
-      this.vel[1] = b.vy;
-      this.vel[2] = b.vz;
-      this.onGround = b.onGround;
-      this.sprinting = false;
-      this.wasFalling = false;
-      this.bobBlend *= Math.exp(-10 * stepDt);
-      return;
     }
 
     const len = Math.hypot(moveF, moveR);
@@ -354,35 +376,50 @@ export class Player {
       this.vel[1] = Math.max(this.vel[1] - GRAVITY * stepDt, -36);
     }
 
-    // Resolve X axis
-    const nx = this.pos[0] + this.vel[0] * stepDt;
-    if (!this.aabbCollides(world, nx, this.pos[1], this.pos[2])) {
-      this.pos[0] = nx;
-    } else {
-      this.vel[0] = 0;
-    }
+    // Resolve X, Z, Y with sub-stepping so high-speed falls / knockback never tunnel into solid blocks!
+    const totalDx = this.vel[0] * stepDt;
+    const totalDy = this.vel[1] * stepDt;
+    const totalDz = this.vel[2] * stepDt;
+    const maxDisp = Math.max(Math.abs(totalDx), Math.abs(totalDy), Math.abs(totalDz));
+    const subSteps = Math.max(1, Math.ceil(maxDisp / 0.35));
+    const subDt = stepDt / subSteps;
 
-    // Resolve Z axis
-    const nz = this.pos[2] + this.vel[2] * stepDt;
-    if (!this.aabbCollides(world, this.pos[0], this.pos[1], nz)) {
-      this.pos[2] = nz;
-    } else {
-      this.vel[2] = 0;
-    }
-
-    // Resolve Y axis
-    const ny = this.pos[1] + this.vel[1] * stepDt;
-    if (!this.aabbCollides(world, this.pos[0], ny, this.pos[2])) {
-      this.pos[1] = ny;
-      this.onGround = false;
-    } else {
-      if (this.vel[1] < 0) {
-        this.pos[1] = Math.floor(ny) + 1.0001;
-        this.onGround = true;
-      } else if (this.vel[1] > 0) {
-        this.pos[1] = Math.ceil(ny + PLAYER_HEIGHT) - 1 - PLAYER_HEIGHT - 0.0001;
+    for (let s = 0; s < subSteps; s++) {
+      // Resolve X axis
+      const nx = this.pos[0] + this.vel[0] * subDt;
+      if (!this.aabbCollides(world, nx, this.pos[1], this.pos[2])) {
+        this.pos[0] = nx;
+      } else {
+        this.vel[0] = 0;
       }
-      this.vel[1] = 0;
+
+      // Resolve Z axis
+      const nz = this.pos[2] + this.vel[2] * subDt;
+      if (!this.aabbCollides(world, this.pos[0], this.pos[1], nz)) {
+        this.pos[2] = nz;
+      } else {
+        this.vel[2] = 0;
+      }
+
+      // Resolve Y axis
+      const ny = this.pos[1] + this.vel[1] * subDt;
+      if (!this.aabbCollides(world, this.pos[0], ny, this.pos[2])) {
+        this.pos[1] = ny;
+        this.onGround = false;
+      } else {
+        if (this.vel[1] < 0) {
+          // Snap cleanly onto the top of the highest solid block directly below previous safe feet height
+          let landY = Math.floor(ny) + 1.0001;
+          while (this.aabbCollides(world, this.pos[0], landY, this.pos[2]) && landY < this.pos[1] + 1.0) {
+            landY += 1.0;
+          }
+          this.pos[1] = landY;
+          this.onGround = true;
+        } else if (this.vel[1] > 0) {
+          this.pos[1] = Math.ceil(ny + PLAYER_HEIGHT) - 1 - PLAYER_HEIGHT - 0.0001;
+        }
+        this.vel[1] = 0;
+      }
     }
 
     // Landing dust burst & camera spring dip
@@ -406,25 +443,51 @@ export class Player {
       this.bobPhase += stepDt * (this.sprinting ? 11.5 : 8.2);
     }
 
-    // Survival mode: fall damage, cactus, drowning, hunger & health regeneration
+    // Survival mode: fall damage, cactus, drowning, void damage, hunger & health regeneration
+    this.updateSurvivalVitals(stepDt, world, sound, isSurvival, !wasOnGround && this.onGround);
+
+    // Footstep sound & sprint dust when walking on ground
+    if (this.onGround && !this.flying && len > 0) {
+      this.stepTimer += stepDt * (sprint ? 1.45 : 1.0);
+      if (this.stepTimer > 0.36) {
+        this.stepTimer = 0;
+        const under = world.getBlock(this.pos[0], this.pos[1] - 0.2, this.pos[2]);
+        const def = BLOCK_DEFS[under];
+        if (sound) sound.playStep(def?.sound || 'stone');
+        if (particles && this.sprinting && under !== BLOCK.AIR) {
+          particles.spawnFootstep(this.pos[0], this.pos[1], this.pos[2], under, 3);
+        }
+      }
+    } else {
+      this.stepTimer = 0.25;
+    }
+  }
+
+  updateSurvivalVitals(stepDt, world, sound, isSurvival, justLanded) {
+    // Void safety: falling below world bottom deals rapid void damage even in creative
+    if (this.pos[1] < -6) {
+      this.takeDamage(4, sound, null, '你墜入了無底虛空。');
+      return;
+    }
+
     if (isSurvival && !this.flying) {
       // 1. Fall distance & fall damage
-      if (!this.onGround && !this.inWater && this.vel[1] < 0) {
+      if (!this.onGround && !this.inWater && !this.ridingBoat && this.vel[1] < 0) {
         if (!this.wasFalling) {
           this.fallStartY = this.pos[1];
           this.wasFalling = true;
         } else if (this.pos[1] > this.fallStartY) {
           this.fallStartY = this.pos[1];
         }
-      } else if (this.inWater) {
+      } else if (this.inWater || this.ridingBoat) {
         this.wasFalling = false;
       }
-      if (!wasOnGround && this.onGround && this.wasFalling) {
+      if (justLanded && this.wasFalling) {
         const fallDist = this.fallStartY - this.pos[1];
         this.wasFalling = false;
         if (fallDist > 3.6) {
           const dmg = Math.floor(fallDist - 3.0);
-          if (dmg > 0) this.takeDamage(dmg, sound);
+          if (dmg > 0) this.takeDamage(dmg, sound, null, `你從 ${fallDist.toFixed(1)} 格高處重重摔落。`);
         }
       }
 
@@ -446,7 +509,7 @@ export class Player {
         this.cactusTimer += stepDt;
         if (this.cactusTimer >= 0.5) {
           this.cactusTimer = 0;
-          this.takeDamage(1, sound);
+          this.takeDamage(1, sound, null, '你被仙人掌刺傷了。');
         }
       } else {
         this.cactusTimer = 0.4;
@@ -459,7 +522,7 @@ export class Player {
           this.drownTimer += stepDt;
           if (this.drownTimer >= 1.1) {
             this.drownTimer = 0;
-            this.takeDamage(2, sound);
+            this.takeDamage(2, sound, null, '你在水下窒息溺斃了。');
           }
         }
       } else {
@@ -469,7 +532,7 @@ export class Player {
 
       // 4. Movement exhaustion -> Hunger drain
       const hSpeedNow = Math.hypot(this.vel[0], this.vel[2]);
-      if (hSpeedNow > 0.3) {
+      if (hSpeedNow > 0.3 && !this.ridingBoat) {
         const rate = this.sprinting ? 0.14 : (this.inWater ? 0.06 : 0.025);
         this.addExhaustion(rate * stepDt);
       }
@@ -490,7 +553,7 @@ export class Player {
         this.starveTimer += stepDt;
         if (this.starveTimer >= 3.2) {
           this.starveTimer = 0;
-          this.takeDamage(1, sound);
+          this.takeDamage(1, sound, null, '你因極度飢餓而體力不支。');
         }
       } else {
         this.starveTimer = 0;
@@ -498,22 +561,6 @@ export class Player {
     } else {
       this.wasFalling = false;
       this.air = this.maxAir;
-    }
-
-    // Footstep sound & sprint dust when walking on ground
-    if (this.onGround && !this.flying && len > 0) {
-      this.stepTimer += stepDt * (sprint ? 1.45 : 1.0);
-      if (this.stepTimer > 0.36) {
-        this.stepTimer = 0;
-        const under = world.getBlock(this.pos[0], this.pos[1] - 0.2, this.pos[2]);
-        const def = BLOCK_DEFS[under];
-        if (sound) sound.playStep(def?.sound || 'stone');
-        if (particles && this.sprinting && under !== BLOCK.AIR) {
-          particles.spawnFootstep(this.pos[0], this.pos[1], this.pos[2], under, 3);
-        }
-      }
-    } else {
-      this.stepTimer = 0.25;
     }
   }
 

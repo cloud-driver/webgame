@@ -210,6 +210,11 @@ export function getAttackDamage(itemId) {
   return def?.damage || 2;
 }
 
+export function isInstantBreakBlock(blockId) {
+  const info = BLOCK_MINING[blockId];
+  return !!(info && info.hardness <= 0.08);
+}
+
 /**
  * Computes survival mining time (seconds) for breaking `blockId` with held `itemId`.
  */
@@ -222,11 +227,11 @@ export function getMiningTime(blockId, itemId) {
 
   const tool = ITEM_DEFS[itemId];
   let mult = 1.0;
-  if (tool && tool.category === 'tool' && info.tool && tool.toolType === info.tool) {
-    mult = tool.speed;
-  } else if (info.minTier && (!tool || tool.toolType !== info.tool || tool.tier < info.minTier)) {
-    // Mining stone/ore without the right pickaxe is much slower
+  if (info.minTier && (!tool || tool.toolType !== info.tool || tool.tier < info.minTier)) {
+    // Mining stone/ore without the required pickaxe tier is much slower
     mult = 0.35;
+  } else if (tool && tool.category === 'tool' && info.tool && tool.toolType === info.tool) {
+    mult = tool.speed;
   }
   return Math.max(0.12, h / mult);
 }

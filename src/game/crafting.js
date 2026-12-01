@@ -27,7 +27,7 @@ export const RECIPES = [
   },
   {
     id: 'planks_birch',
-    name: '橡木木材 (樺木)',
+    name: '樺木木材',
     gridSize: 2,
     shapeless: true,
     ingredients: [BLOCK.BIRCH_LOG],
@@ -232,6 +232,17 @@ export const RECIPES = [
     id: 'glowstone', name: '螢光石', gridSize: 3,
     pattern: [[0, BLOCK.TORCH, 0], [BLOCK.TORCH, BLOCK.GLASS, BLOCK.TORCH], [0, BLOCK.TORCH, 0]],
     output: { id: BLOCK.GLOWSTONE, count: 1 },
+  },
+  {
+    id: 'gold_ingots', name: '黃金錠', gridSize: 2,
+    shapeless: true,
+    ingredients: [BLOCK.GOLD_BLOCK],
+    output: { id: ITEM.GOLD_INGOT, count: 9 },
+  },
+  {
+    id: 'gold_block', name: '黃金磚', gridSize: 3,
+    pattern: [[ITEM.GOLD_INGOT, ITEM.GOLD_INGOT, ITEM.GOLD_INGOT], [ITEM.GOLD_INGOT, ITEM.GOLD_INGOT, ITEM.GOLD_INGOT], [ITEM.GOLD_INGOT, ITEM.GOLD_INGOT, ITEM.GOLD_INGOT]],
+    output: { id: BLOCK.GOLD_BLOCK, count: 1 },
   },
 ];
 

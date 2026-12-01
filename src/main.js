@@ -22,6 +22,7 @@ import {
   isBlockItem,
   isFood,
   isTool,
+  isInstantBreakBlock,
   getMiningTime,
   getAttackDamage,
   getBlockDrops,
@@ -75,7 +76,13 @@ async function main() {
   const isMobile = detectTouchDevice();
 
   // 2. Initialize WebGPU renderer (1.5x DPR gives 2.5K+ razor-sharp pixel art with 44% less GPU fillrate!)
-  const renderer = new WebGPURenderer(canvas, { maxDpr: isMobile ? 1.25 : 1.5 });
+  const renderer = new WebGPURenderer(canvas, {
+    maxDpr: isMobile ? 1.25 : 1.5,
+    onDeviceLost: (info) => {
+      errorMsg.textContent = `WebGPU 顯示裝置已中斷 (${info?.reason || 'unknown'})，請重新整理頁面以恢復。`;
+      errorOverlay.classList.remove('hidden');
+    },
+  });
   try {
     await renderer.init(atlasCanvas);
   } catch (err) {
@@ -95,11 +102,19 @@ async function main() {
   if (savedMeta) {
     player.yaw = savedMeta.yaw;
     player.pitch = savedMeta.pitch;
-    player.health = savedMeta.health;
-    player.hunger = savedMeta.hunger;
-    player.saturation = savedMeta.saturation;
+    if (savedMeta.health <= 0) {
+      // Prevent 0-HP undead lock when reloading from the death screen
+      player.respawn(savedMeta.homeBedSpawn || world.getSpawnPoint());
+    } else {
+      player.health = savedMeta.health;
+      player.hunger = savedMeta.hunger;
+      player.saturation = savedMeta.saturation;
+    }
   }
   const sound = new SoundEngine();
+  if (savedMeta && savedMeta.soundEnabled === false) {
+    sound.muted = true;
+  }
   const particles = new ParticleSystem();
   const lights = new LightManager();
   const entities = new EntityManager();
@@ -108,15 +123,17 @@ async function main() {
 
   const settings = {
     gameMode: savedMeta ? savedMeta.gameMode : 'survival', // 'survival' | 'creative'
-    renderDistance: isMobile ? 4 : 5,
-    fovDeg: 75,
-    timeSpeed: 1,
+    renderDistance: savedMeta?.renderDistance ?? (isMobile ? 4 : 5),
+    fovDeg: savedMeta?.fovDeg ?? 75,
+    timeSpeed: savedMeta?.timeSpeed ?? 1,
   };
 
   let isLocked = false;
   let isPlaying = false;
   let hasStarted = false;
   let isTabHidden = false;
+  let bgReleaseTimer = null;
+  let pendingScreenshot = false;
   let rafId = null;
   let autoSaveTimer = 0;
   let draggingLook = false;
@@ -136,7 +153,7 @@ async function main() {
     { val: 0.22, name: '上午' },
     { val: 0.30, name: '正午' },
     { val: 0.49, name: '日落' },
-    { val: 0.76, name: '深夜' },
+    { val: 0.76, name: '夜晚' },
   ];
   let presetIdx = 0;
 
@@ -144,11 +161,19 @@ async function main() {
 
   let homeBedSpawn = savedMeta?.homeBedSpawn || null;
 
-  const saveFullWorldState = () => {
+  const addOrDropItem = (id, count, dropX = player.pos[0], dropY = player.pos[1] + 0.5, dropZ = player.pos[2]) => {
+    const rem = inventory.addItem(id, count);
+    if (rem > 0) {
+      entities.spawnDroppedItem(dropX, dropY, dropZ, id, rem);
+    }
+    return rem;
+  };
+
+  const saveFullWorldState = (forceEdits = false) => {
     if (!storage.isAllowed()) return false;
-    world.saveEdits();
-    inventory.save();
-    return storage.saveWorldMeta({
+    const okEdits = world.saveEdits(forceEdits);
+    const okInv = inventory.save();
+    const okMeta = storage.saveWorldMeta({
       seed: world.seed,
       gameMode: settings.gameMode,
       pos: player.pos,
@@ -159,10 +184,24 @@ async function main() {
       saturation: player.saturation,
       timeOfDay,
       homeBedSpawn,
+      renderDistance: settings.renderDistance,
+      fovDeg: settings.fovDeg,
+      timeSpeed: settings.timeSpeed,
+      soundEnabled: !sound.muted,
     });
+    return okEdits && okInv && okMeta;
+  };
+
+  const clearTransientWorldEntities = () => {
+    homeBedSpawn = null;
+    entities.clear();
+    lights.flashes.length = 0;
+    particles.particles.length = 0;
+    particles.vertexCount = 0;
   };
 
   const regenerateWorldWithSeed = (newSeed) => {
+    clearTransientWorldEntities();
     const oldChunks = world.reseed(newSeed);
     for (const ch of oldChunks) {
       renderer.destroyChunkBuffers(ch);
@@ -173,7 +212,8 @@ async function main() {
     hud.setDeathVisible(false);
     wasDead = false;
 
-    world.updateLoadedChunks(player.pos[0], player.pos[2], 3, 64);
+    const unloaded = world.updateLoadedChunks(player.pos[0], player.pos[2], 3, 64);
+    for (const ch of unloaded) renderer.destroyChunkBuffers(ch);
     for (const chunk of world.chunks.values()) {
       if (chunk.dirty) {
         const mesh = buildChunkMesh(world, chunk);
@@ -183,7 +223,7 @@ async function main() {
     }
     entities.spawnInitialMobs(world, player.pos);
     hud.setSeedDisplay(world.seed);
-    saveFullWorldState();
+    saveFullWorldState(true);
     hud.showToast(`已生成新世界 · 種子碼：${world.seed}`);
   };
 
@@ -228,6 +268,7 @@ async function main() {
     onGameModeChange: (mode) => {
       settings.gameMode = mode === 'creative' ? 'creative' : 'survival';
       hud.setGameMode(settings.gameMode);
+      touchControls?.setGameMode(settings.gameMode);
       if (settings.gameMode === 'survival' && player.flying) {
         player.flying = false;
         touchControls?.setFlyActive(false);
@@ -241,8 +282,23 @@ async function main() {
       }
       hud.showToast(settings.gameMode === 'survival' ? '已切換為生存模式' : '已切換為創造模式');
     },
+    onOverflowDrop: (itemId, count) => {
+      entities.spawnDroppedItem(player.pos[0], player.pos[1] + 0.6, player.pos[2], itemId, count);
+    },
     onRespawn: () => {
-      const targetSpawn = homeBedSpawn || world.getSpawnPoint();
+      let targetSpawn = world.getSpawnPoint();
+      if (homeBedSpawn) {
+        const bx = Math.floor(homeBedSpawn[0]);
+        const by = Math.floor(homeBedSpawn[1] - 1.0);
+        const bz = Math.floor(homeBedSpawn[2]);
+        // Verify bed still exists before respawning at it
+        const b = world.getBlock(bx, by, bz);
+        if (b === BLOCK.BED || world.getBlock(bx, by - 1, bz) === BLOCK.BED) {
+          targetSpawn = homeBedSpawn;
+        } else {
+          homeBedSpawn = null;
+        }
+      }
       player.respawn(targetSpawn);
       wasDead = false;
       hud.setDeathVisible(false);
@@ -254,20 +310,24 @@ async function main() {
     },
     onRenderDistanceChange: (v) => {
       settings.renderDistance = v;
+      saveFullWorldState();
     },
     onFovChange: (v) => {
       settings.fovDeg = v;
+      saveFullWorldState();
     },
     onTimeSpeedChange: (v) => {
       settings.timeSpeed = v;
+      saveFullWorldState();
     },
     onSoundToggle: (enabled) => {
       sound.muted = !enabled;
+      saveFullWorldState();
     },
     onStorageConsentChange: (allowed) => {
       if (allowed) {
         storage.grant();
-        saveFullWorldState();
+        saveFullWorldState(true);
         hud.showToast('🍪 已啟用 Cookie 與本地自動儲存，目前世界已保存');
       } else {
         storage.deny(true);
@@ -280,14 +340,18 @@ async function main() {
         hud.showToast('請先同意使用 Cookie 與本地儲存以保存世界');
         return;
       }
-      if (saveFullWorldState()) {
+      if (saveFullWorldState(true)) {
         hud.showToast(`💾 世界已儲存（種子碼：${world.seed}）`);
+      } else {
+        hud.showToast('⚠️ 儲存失敗：瀏覽器本地儲存空間不足', 2600);
       }
     },
     onResetWorld: () => {
+      clearTransientWorldEntities();
       world.resetEdits();
       inventory.resetStorage();
       storage.clearWorldMeta();
+      entities.spawnInitialMobs(world, player.pos);
     },
     onSlotChange: (blockId) => {
       viewModel?.triggerEquip(blockId);
@@ -302,6 +366,9 @@ async function main() {
   hud.setGameMode(settings.gameMode);
   hud.setSeedDisplay(world.seed);
   hud.setRenderDistanceDisplay(settings.renderDistance);
+  hud.setFovDisplay(settings.fovDeg);
+  hud.setTimeSpeedDisplay(settings.timeSpeed);
+  hud.setSoundDisplay(!sound.muted);
   hud.setStorageConsentDisplay(storage.isAllowed());
   hud.setCookieBannerVisible(storage.needsPrompt());
   if (savedMeta) {
@@ -343,24 +410,38 @@ async function main() {
 
   // Keyboard controls
   window.addEventListener('keydown', (e) => {
+    // Never hijack typing inside input/textarea/select elements (e.g., Seed input box)
+    const tag = e.target?.tagName;
+    if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || e.target?.isContentEditable) {
+      return;
+    }
+
     if (e.code === 'F3') {
       e.preventDefault();
       hud.toggleDebug();
       return;
     }
 
-    if (e.code === 'Escape' && isPlaying && !isLocked) {
-      setPlayingState(false);
-      player.clearInput();
-      hud.setMenuVisible(true, hasStarted);
-      return;
+    if (e.code === 'Escape') {
+      if (hud.inventoryOpen) {
+        e.preventDefault();
+        hud.setInventoryOpen(false);
+        if (!player.dead) requestLock();
+        return;
+      }
+      if (isPlaying && !isLocked) {
+        setPlayingState(false);
+        player.clearInput();
+        hud.setMenuVisible(true, hasStarted);
+        return;
+      }
     }
 
     if (e.code === 'KeyE') {
       e.preventDefault();
       if (hud.inventoryOpen) {
         hud.setInventoryOpen(false);
-        requestLock();
+        if (!player.dead) requestLock();
       } else if (isPlaying) {
         setPlayingState(false);
         player.clearInput();
@@ -412,8 +493,9 @@ async function main() {
         const ty = Math.max(village.y, world.getTerrainHeight(Math.floor(tx), Math.floor(tz))) + 2.5;
         player.pos = [tx, ty, tz];
         player.vel = [0, 0, 0];
-        // Pre-load village chunks immediately so the entire village renders right away
-        world.updateLoadedChunks(tx, tz, 3, 64);
+        // Pre-load village chunks immediately & destroy unloaded chunk GPU buffers to avoid VRAM leaks!
+        const unloaded = world.updateLoadedChunks(tx, tz, 3, 64);
+        for (const ch of unloaded) renderer.destroyChunkBuffers(ch);
         remeshDirtyChunksImmediate();
         entities.spawnVillagersAt(world, village);
         hud.showToast(`🏘️ 已傳送至附近村莊 (${village.x}, ${village.z})`);
@@ -424,15 +506,8 @@ async function main() {
     }
 
     if (e.code === 'KeyP') {
-      try {
-        const link = document.createElement('a');
-        link.download = `webgpu-craft-seed-${world.seed}.png`;
-        link.href = canvas.toDataURL('image/png');
-        link.click();
-        hud.showToast('已儲存遊戲截圖');
-      } catch {
-        // Ignore
-      }
+      // Defer capture to right after renderer.render() while the WebGPU swapchain buffer is valid!
+      pendingScreenshot = true;
       return;
     }
 
@@ -501,7 +576,7 @@ async function main() {
 
       if (settings.gameMode === 'survival') {
         const dmg = Math.max(1, Math.round((impact * impact + impact) * 12));
-        player.takeDamage(dmg, sound, [kx, ky, kz]);
+        player.takeDamage(dmg, sound, [kx, ky, kz], '你被 TNT 爆炸的衝擊波炸飛了。');
       } else if (!player.flying) {
         // Even in Creative (when walking/boating), let the player feel the realistic blast knockback!
         player.applyImpulse(kx, ky, kz);
@@ -561,7 +636,7 @@ async function main() {
     if (collectDrops) {
       const drops = getBlockDrops(b, heldId);
       for (const d of drops) {
-        inventory.addItem(d.id, d.count);
+        addOrDropItem(d.id, d.count, bx + 0.5, by + 0.5, bz + 0.5);
       }
     }
 
@@ -574,7 +649,7 @@ async function main() {
       particles.spawnBlockBreak(bx, cy, bz, above, 10);
       if (collectDrops) {
         for (const d of getBlockDrops(above, heldId)) {
-          inventory.addItem(d.id, d.count);
+          addOrDropItem(d.id, d.count, bx + 0.5, cy + 0.5, bz + 0.5);
         }
       }
       cy++;
@@ -602,15 +677,15 @@ async function main() {
     viewModel.triggerSwing('break');
     const heldId = hud.getSelectedBlock();
 
-    // Check if punching a boat (pick it up into inventory) or punching/attacking a mob first
+    // Check if punching a boat (pick it up into inventory) or punching/attacking a mob first (with line-of-sight check!)
     if (isInitialClick) {
-      const targetBoat = entities.findBoatNearRay(player.getEyePos(), player.getForwardDir(), 4.5);
+      const targetBoat = entities.findBoatNearRay(player.getEyePos(), player.getForwardDir(), 4.5, world);
       if (targetBoat && targetBoat !== player.ridingBoat) {
         entities.removeBoat(targetBoat);
         sound.playBreak('wood');
         particles.spawnBlockBreak(Math.floor(targetBoat.x), Math.floor(targetBoat.y), Math.floor(targetBoat.z), BLOCK.OAK_PLANKS, 10);
         if (settings.gameMode === 'survival') {
-          inventory.addItem(ITEM.BOAT, 1);
+          addOrDropItem(ITEM.BOAT, 1, targetBoat.x, targetBoat.y + 0.4, targetBoat.z);
         }
         hud.showToast('🚣 已收回橡木船');
         resetMining();
@@ -618,7 +693,7 @@ async function main() {
       }
 
       const dmg = getAttackDamage(heldId);
-      const mobRes = entities.tryPunchMob(player.getEyePos(), player.getForwardDir(), sound, particles, dmg);
+      const mobRes = entities.tryPunchMob(player.getEyePos(), player.getForwardDir(), sound, particles, dmg, world);
       if (mobRes.hit) {
         if (settings.gameMode === 'survival') {
           player.addExhaustion(0.1);
@@ -643,12 +718,12 @@ async function main() {
       return;
     }
 
-    // Survival mode: instant break for ultra-soft blocks (flowers, grass, torches), progressive mining for solid blocks
+    // Survival mode: instant break for ultra-soft blocks (flowers, grass, torches — zero tool durability cost!)
     const reqTime = getMiningTime(hit.blockId, heldId);
     if (reqTime <= 0.1) {
       if (breakWithSupportCascade(hit.x, hit.y, hit.z, true, heldId)) {
         player.addExhaustion(0.025);
-        if (isTool(heldId)) applyToolWear();
+        if (isTool(heldId) && !isInstantBreakBlock(hit.blockId)) applyToolWear();
         remeshDirtyChunksImmediate();
       }
       resetMining();
@@ -686,13 +761,13 @@ async function main() {
   const tryPlaceBlock = () => {
     const heldId = hud.getSelectedBlock();
 
-    // 0. Right-clicking while riding dismounts; right-clicking a nearby Boat boards it!
+    // 0. Right-clicking while riding dismounts; right-clicking a visible nearby Boat boards it!
     if (player.ridingBoat) {
-      player.dismountBoat();
+      player.dismountBoat(world);
       hud.showToast('已下船');
       return;
     }
-    const targetBoat = entities.findBoatNearRay(player.getEyePos(), player.getForwardDir(), 5.0);
+    const targetBoat = entities.findBoatNearRay(player.getEyePos(), player.getForwardDir(), 5.0, world);
     if (targetBoat) {
       viewModel.triggerSwing('place');
       player.boardBoat(targetBoat);
@@ -729,7 +804,7 @@ async function main() {
         sound.playSplash();
         if (settings.gameMode === 'survival') {
           inventory.consumeSlot(inventory.activeSlot, 1);
-          inventory.addItem(ITEM.WATER_BUCKET, 1);
+          addOrDropItem(ITEM.WATER_BUCKET, 1, player.pos[0], player.pos[1] + 0.6, player.pos[2]);
         }
         hud.showToast('🪣 已裝滿一桶水！');
         remeshDirtyChunksImmediate(4);
@@ -744,15 +819,17 @@ async function main() {
         const py = wHit.y + wHit.ny;
         const pz = wHit.z + wHit.nz;
         if (world.isWaterReplaceable(world.getBlock(px, py, pz))) {
-          world.setWaterLevel(px, py, pz, 8, true);
-          world.scheduleWaterAround(px, py, pz);
-          viewModel.triggerSwing('place');
-          sound.playSplash();
-          if (settings.gameMode === 'survival') {
-            inventory.consumeSlot(inventory.activeSlot, 1);
-            inventory.addItem(ITEM.BUCKET, 1);
+          // Only consume water bucket when setWaterLevel succeeds (e.g., within valid y=1..63 bounds)!
+          if (world.setWaterLevel(px, py, pz, 8, true)) {
+            world.scheduleWaterAround(px, py, pz);
+            viewModel.triggerSwing('place');
+            sound.playSplash();
+            if (settings.gameMode === 'survival') {
+              inventory.consumeSlot(inventory.activeSlot, 1);
+              addOrDropItem(ITEM.BUCKET, 1, player.pos[0], player.pos[1] + 0.6, player.pos[2]);
+            }
+            remeshDirtyChunksImmediate(4);
           }
-          remeshDirtyChunksImmediate(4);
         }
       }
       return;
@@ -926,13 +1003,15 @@ async function main() {
         const ty = Math.max(village.y, world.getTerrainHeight(Math.floor(tx), Math.floor(tz))) + 2.5;
         player.pos = [tx, ty, tz];
         player.vel = [0, 0, 0];
-        world.updateLoadedChunks(tx, tz, 3, 64);
+        const unloaded = world.updateLoadedChunks(tx, tz, 3, 64);
+        for (const ch of unloaded) renderer.destroyChunkBuffers(ch);
         remeshDirtyChunksImmediate();
         entities.spawnVillagersAt(world, village);
         hud.showToast(`🏘️ 已傳送至附近村莊 (${village.x}, ${village.z})`);
       }
     },
   });
+  touchControls.setGameMode(settings.gameMode);
   touchControls.setMapActive(true);
   touchControls.setFlyActive(false);
 
@@ -1012,8 +1091,11 @@ async function main() {
       fpsFrames = 0;
     }
 
+    // Freeze world simulation when paused in menu after starting (so primed TNT/zombies can't kill you while paused!)
+    const isPaused = hasStarted && !isPlaying && !hud.inventoryOpen;
+
     // Advance day/night cycle (~180s full cycle at 1x)
-    if (settings.timeSpeed > 0) {
+    if (settings.timeSpeed > 0 && !isPaused) {
       timeOfDay = (timeOfDay + (dt / 180) * settings.timeSpeed) % 1;
     }
 
@@ -1021,15 +1103,6 @@ async function main() {
     const isSurvival = settings.gameMode === 'survival';
     if (isPlaying) {
       player.update(dt, world, sound, particles, isSurvival);
-
-      // Handle survival death transition
-      if (player.dead && !wasDead) {
-        wasDead = true;
-        setPlayingState(false);
-        resetMining();
-        document.exitPointerLock?.();
-        hud.setDeathVisible(true);
-      }
 
       // Continuous dig/mining while holding left mouse button
       if (holdingBreak && !player.dead) {
@@ -1065,7 +1138,7 @@ async function main() {
               if (miningElapsed >= reqTime) {
                 if (breakWithSupportCascade(mHit.x, mHit.y, mHit.z, true, heldIdNow)) {
                   player.addExhaustion(0.025);
-                  if (isTool(heldIdNow)) applyToolWear();
+                  if (isTool(heldIdNow) && !isInstantBreakBlock(mHit.blockId)) applyToolWear();
                   remeshDirtyChunksImmediate();
                 }
                 resetMining();
@@ -1082,16 +1155,29 @@ async function main() {
       player.yaw += dt * 0.08;
     }
 
+    // Always handle survival death transition even if killed while inventory/crafting is open (prevents UI soft-lock!)
+    if (player.dead && !wasDead) {
+      wasDead = true;
+      setPlayingState(false);
+      resetMining();
+      hud.setInventoryOpen(false);
+      hud.setMenuVisible(false, true);
+      document.exitPointerLock?.();
+      hud.setDeathVisible(true, player.lastDeathReason);
+    }
+
     hud.updateSurvivalBars(player);
 
     // Emit ambient embers & smoke from nearby placed torches (O(lights), zero string splits!)
-    torchParticleTimer += dt;
-    if (torchParticleTimer >= 0.14) {
-      torchParticleTimer = 0;
-      for (const lb of world.lightBlocks.values()) {
-        if (lb.id !== BLOCK.TORCH) continue;
-        if ((lb.x - player.pos[0]) ** 2 + (lb.z - player.pos[2]) ** 2 < 24 * 24) {
-          if (Math.random() < 0.65) particles.spawnTorchEmber(lb.x, lb.y, lb.z);
+    if (!isPaused) {
+      torchParticleTimer += dt;
+      if (torchParticleTimer >= 0.14) {
+        torchParticleTimer = 0;
+        for (const lb of world.lightBlocks.values()) {
+          if (lb.id !== BLOCK.TORCH) continue;
+          if ((lb.x - player.pos[0]) ** 2 + (lb.z - player.pos[2]) ** 2 < 24 * 24) {
+            if (Math.random() < 0.65) particles.spawnTorchEmber(lb.x, lb.y, lb.z);
+          }
         }
       }
     }
@@ -1106,34 +1192,35 @@ async function main() {
     // Emit ambient fireflies at night & warm sunlit dust motes by day
     const sky = getSkyPalette(timeOfDay);
 
-    // Advance cellular-automata water flow physics (8-block spread + infinite water sources!)
-    world.updateWaterFlow(dt);
+    if (!isPaused) {
+      // Advance cellular-automata water flow physics (8-block spread + infinite water sources!)
+      world.updateWaterFlow(dt);
 
-    // Update 3D particles & roaming mobs + primed TNT + boats + 3D dropped items
-    particles.update(dt, world);
-    renderer.uploadParticles(particles.getActiveBufferView());
+      // Update 3D particles & roaming mobs + primed TNT + boats + 3D dropped items
+      particles.update(dt, world);
+      renderer.uploadParticles(particles.getActiveBufferView());
 
-    const onZombieHit = (isPlaying && isSurvival && !player.dead)
-      ? (dmg, kb) => {
-          if (player.takeDamage(dmg, sound, kb)) {
-            shakeIntensity = Math.max(shakeIntensity, 0.14);
+      const onZombieHit = (isPlaying && isSurvival && !player.dead)
+        ? (dmg, kb) => {
+            if (player.takeDamage(dmg, sound, kb, '你被夜晚出沒的殭屍擊倒了。')) {
+              shakeIntensity = Math.max(shakeIntensity, 0.14);
+            }
           }
-        }
-      : null;
-    const onPickupItem = (isPlaying && !player.dead)
-      ? (itemId, count) => {
-          const rem = inventory.addItem(itemId, count);
-          if (rem < count) {
-            sound.playPickup();
-            const def = getItemDef(itemId);
-            hud.showToast(`✨ 撿起：${def?.name || '物品'} ×${count - rem}`, 1400);
-            return true;
+        : null;
+      const onPickupItem = (isPlaying && !player.dead)
+        ? (itemId, count) => {
+            const rem = inventory.addItem(itemId, count);
+            if (rem < count) {
+              sound.playPickup();
+              const def = getItemDef(itemId);
+              hud.showToast(`✨ 撿起：${def?.name || '物品'} ×${count - rem}`, 1400);
+            }
+            return rem;
           }
-          return false;
-        }
-      : null;
-    entities.update(dt, world, player.pos, detonateTNT, particles, sky.dayFactor, sound, onZombieHit, onPickupItem);
-    renderer.uploadEntities(entities.buildMesh());
+        : null;
+      entities.update(dt, world, player.pos, detonateTNT, particles, sky.dayFactor, sound, onZombieHit, onPickupItem);
+      renderer.uploadEntities(entities.buildMesh());
+    }
 
     // Update live top-right terrain minimap
     minimap.update(dt, world, player, entities.mobs);
@@ -1177,7 +1264,7 @@ async function main() {
     }
     const fwd = player.getForwardDir();
     const target = [eye[0] + fwd[0], eye[1] + fwd[1], eye[2] + fwd[2]];
-    const aspect = Math.max(1, canvas.clientWidth) / Math.max(1, canvas.clientHeight);
+    const aspect = renderer.getAspect();
     perspectiveZO(proj, (currentFov * Math.PI) / 180, aspect, 0.1, 320.0);
     lookAt(view, eye, target, [0, 1, 0]);
     multiply(viewProj, proj, view);
@@ -1232,6 +1319,25 @@ async function main() {
       heldTorchGlow,
     });
 
+    // Capture screenshot synchronously right after WebGPU submit before swapchain clears!
+    if (pendingScreenshot) {
+      pendingScreenshot = false;
+      try {
+        canvas.toBlob((blob) => {
+          if (!blob) return;
+          const url = URL.createObjectURL(blob);
+          const link = document.createElement('a');
+          link.download = `webgpu-craft-seed-${world.seed}.png`;
+          link.href = url;
+          link.click();
+          setTimeout(() => URL.revokeObjectURL(url), 1000);
+          hud.showToast('📸 已儲存遊戲截圖');
+        }, 'image/png');
+      } catch {
+        // Ignore
+      }
+    }
+
     hud.updateDebug({
       fps: displayFps,
       drawCalls: renderer.drawCalls,
@@ -1260,8 +1366,8 @@ async function main() {
     }
   }
 
-  // Pause world simulation & release heavy GPU/particle/audio resources when tab is hidden!
-  const suspendForBackground = () => {
+  // Pause world simulation & audio immediately on tab hide; defer heavy VRAM release to 45s in background!
+  const suspendForBackground = (immediateRelease = false) => {
     if (isTabHidden) return;
     isTabHidden = true;
     if (rafId !== null) {
@@ -1274,28 +1380,47 @@ async function main() {
     document.exitPointerLock?.();
     saveFullWorldState();
     sound.suspend();
-    particles.particles.length = 0;
-    particles.vertexCount = 0;
-    renderer.releaseTransientResources(world.chunkList);
+    if (bgReleaseTimer) {
+      clearTimeout(bgReleaseTimer);
+      bgReleaseTimer = null;
+    }
+    const doRelease = () => {
+      bgReleaseTimer = null;
+      if (!isTabHidden) return;
+      particles.particles.length = 0;
+      particles.vertexCount = 0;
+      renderer.releaseTransientResources(world.chunkList);
+    };
+    if (immediateRelease) {
+      doRelease();
+    } else {
+      bgReleaseTimer = setTimeout(doRelease, 45000);
+    }
   };
 
   const resumeFromBackground = () => {
     if (!isTabHidden) return;
     isTabHidden = false;
+    if (bgReleaseTimer) {
+      clearTimeout(bgReleaseTimer);
+      bgReleaseTimer = null;
+    }
     sound.resume();
-    // Immediately rebuild chunks closest to player so first frame back is crisp
+    // Immediately rebuild chunks closest to player if VRAM was released during long idle
     const pcx = Math.floor(player.pos[0] / CHUNK_SIZE);
     const pcz = Math.floor(player.pos[2] / CHUNK_SIZE);
+    let rebuilt = false;
     for (const chunk of world.chunks.values()) {
       if (chunk.dirty && Math.abs(chunk.cx - pcx) <= 2 && Math.abs(chunk.cz - pcz) <= 2) {
         const mesh = buildChunkMesh(world, chunk);
         renderer.uploadChunkMesh(chunk, mesh);
         chunk.dirty = false;
+        rebuilt = true;
       }
     }
     if (hasStarted && !hud.inventoryOpen && !player.dead) {
       hud.setMenuVisible(true, true);
-      hud.showToast('⏸️ 已從背景恢復世界並重建資源', 2000);
+      if (rebuilt) hud.showToast('⏸️ 已從背景恢復世界並重建資源', 2000);
     }
     lastTime = performance.now();
     if (rafId === null) {
@@ -1305,19 +1430,30 @@ async function main() {
 
   document.addEventListener('visibilitychange', () => {
     if (document.hidden) {
-      suspendForBackground();
+      suspendForBackground(false);
     } else {
       resumeFromBackground();
     }
   });
 
-  window.addEventListener('pagehide', () => {
+  let _unloadingSaved = false;
+  const flushOnUnload = () => {
+    if (_unloadingSaved) return;
+    _unloadingSaved = true;
+    // Return items held in crafting grid or cursor before saving so they are never lost on reload!
+    if (hud.inventoryOpen) {
+      hud.returnCraftItemsToInventory();
+    }
     saveFullWorldState();
-    suspendForBackground();
+  };
+
+  window.addEventListener('pagehide', () => {
+    flushOnUnload();
+    suspendForBackground(true);
   });
 
   window.addEventListener('beforeunload', () => {
-    saveFullWorldState();
+    flushOnUnload();
   });
 
   rafId = requestAnimationFrame(frame);

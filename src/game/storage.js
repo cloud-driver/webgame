@@ -10,7 +10,11 @@ function getCookie(name) {
   const parts = document.cookie ? document.cookie.split('; ') : [];
   for (const part of parts) {
     if (part.startsWith(prefix)) {
-      return decodeURIComponent(part.slice(prefix.length));
+      try {
+        return decodeURIComponent(part.slice(prefix.length));
+      } catch {
+        return null;
+      }
     }
   }
   return null;
@@ -89,6 +93,10 @@ export class StorageManager {
         sat: Math.round(meta.saturation * 10) / 10,
         t: Math.round(meta.timeOfDay * 10000) / 10000,
         bed: meta.homeBedSpawn ? meta.homeBedSpawn.map((v) => Math.round(v * 100) / 100) : null,
+        rd: meta.renderDistance,
+        fov: meta.fovDeg,
+        ts: meta.timeSpeed,
+        snd: meta.soundEnabled === false ? 0 : 1,
       };
       setCookie(META_COOKIE, JSON.stringify(compact));
       return true;
@@ -115,6 +123,10 @@ export class StorageManager {
         saturation: typeof d.sat === 'number' ? d.sat : 5,
         timeOfDay: typeof d.t === 'number' ? d.t : 0.22,
         homeBedSpawn: Array.isArray(d.bed) && d.bed.length === 3 ? d.bed : null,
+        renderDistance: typeof d.rd === 'number' ? Math.max(3, Math.min(8, Math.round(d.rd))) : null,
+        fovDeg: typeof d.fov === 'number' ? Math.max(60, Math.min(100, Math.round(d.fov))) : null,
+        timeSpeed: typeof d.ts === 'number' ? d.ts : null,
+        soundEnabled: d.snd === 0 ? false : true,
       };
     } catch {
       return null;

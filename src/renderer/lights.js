@@ -109,9 +109,9 @@ export class LightManager {
       });
     }
 
-    // Keep the closest 12 lights (100% identical visuals within 14-block torch radius, ~3x faster fragment shader!)
+    // Always sort by distance so WATER_SHADER's closest-4 lights & voxel closest-12 lights are exact!
     const maxActive = 12;
-    if (list.length > maxActive) {
+    if (list.length > 1) {
       list.sort((a, b) => a.dist2 - b.dist2);
     }
     const count = Math.min(list.length, maxActive);

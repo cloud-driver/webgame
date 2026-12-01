@@ -236,7 +236,7 @@ html, body {
   position: fixed;
   inset: 0;
   display: flex;
-  align-items: center;
+  align-items: safe center;
   justify-content: center;
   padding: 12px;
   overflow-y: auto;
@@ -257,6 +257,9 @@ html, body {
   padding: 26px 30px;
   box-shadow: 0 24px 60px rgba(0, 0, 0, 0.55);
   max-width: 92vw;
+  max-height: calc(100dvh - 24px);
+  overflow-y: auto;
+  margin: auto;
 }
 
 .menu-panel {
@@ -269,7 +272,7 @@ html, body {
   align-items: center;
   justify-content: center;
   gap: 10px;
-  margin-bottom: 4px;
+  margin-bottom: 16px;
 }
 
 .logo-row h1 {
@@ -768,8 +771,8 @@ body.touch-device .hotbar-hint {
   background: rgba(30, 58, 138, 0.48);
 }
 
-/* Responsive adjustments for mobile & narrow screens */
-@media (max-width: 768px) {
+/* Responsive adjustments for mobile, landscape phones & narrow screens */
+@media (max-width: 768px), (max-height: 520px) {
   #hotbar-wrap {
     bottom: max(8px, env(safe-area-inset-bottom));
     max-width: calc(100vw - 12px);
@@ -1072,11 +1075,16 @@ body.touch-device .hotbar-hint {
 }
 .recipe-book {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(118px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(132px, 1fr));
   gap: 5px;
-  max-height: 158px;
+  max-height: 176px;
   overflow-y: auto;
   padding-right: 4px;
+  padding-bottom: 8px;
+  scrollbar-gutter: stable;
+}
+.ctrl-nowrap {
+  white-space: nowrap;
 }
 .recipe-chip {
   display: flex;
@@ -1193,7 +1201,7 @@ body.touch-device .hotbar-hint {
   margin-bottom: 20px;
 }
 
-@media (max-width: 768px) {
+@media (max-width: 768px), (max-height: 520px) {
   #survival-bars {
     max-width: calc(100vw - 24px);
   }
@@ -1203,6 +1211,8 @@ body.touch-device .hotbar-hint {
   }
   .craft-top-area {
     flex-direction: column;
+    gap: 10px;
+    padding: 8px;
   }
   .inv-slot {
     min-height: 34px;

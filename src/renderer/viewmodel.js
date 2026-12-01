@@ -8,9 +8,9 @@ import {
   rotationZMat4,
   multiply,
 } from '../math/mat4.js';
-import { BLOCK, TEX, getFaceTexture, isBlockEmissive } from '../world/blocks.js';
+import { BLOCK, TEX, getFaceTexture, isBlockEmissive, isBlockCross } from '../world/blocks.js';
 import { ATLAS_TILES } from './atlas.js';
-import { ITEM_DEFS, isBlockItem } from '../game/items.js';
+import { ITEM, ITEM_DEFS, isBlockItem } from '../game/items.js';
 
 const UV_EPS = 0.0006;
 
@@ -142,27 +142,72 @@ export function buildHandMesh(blockId) {
     pushBox(verts,  0.03, 0.08, -0.72,  0.08, 0.16, -0.44, wood, 0.0);
     pushBox(verts, -0.22, 0.08, -0.72,  0.08, 0.16, -0.67, wood, 0.0);
     pushBox(verts, -0.22, 0.08, -0.49,  0.08, 0.16, -0.44, wood, 0.0);
+  } else if (itemDef && itemDef.category === 'bucket') {
+    const iron = { top: TEX.IRON_MAT, bottom: TEX.IRON_MAT, side: TEX.IRON_MAT };
+    const isWater = blockId === ITEM.WATER_BUCKET;
+    // 3D Iron Bucket with optional glowing blue water fill
+    pushBox(verts, -0.14, 0.00, -0.66, 0.06, 0.04, -0.46, iron, 0.0);
+    pushBox(verts, -0.14, 0.04, -0.66, -0.11, 0.22, -0.46, iron, 0.0);
+    pushBox(verts,  0.03, 0.04, -0.66,  0.06, 0.22, -0.46, iron, 0.0);
+    pushBox(verts, -0.14, 0.04, -0.66,  0.06, 0.22, -0.63, iron, 0.0);
+    pushBox(verts, -0.14, 0.04, -0.49,  0.06, 0.22, -0.46, iron, 0.0);
+    if (isWater) {
+      const wat = { top: TEX.WATER, bottom: TEX.WATER, side: TEX.WATER };
+      pushBox(verts, -0.11, 0.14, -0.63, 0.03, 0.20, -0.49, wat, 0.0);
+    }
   } else if (itemDef) {
-    // Held material / food as compact 3D voxel packet
-    const tex = itemDef.category === 'food' ? TEX.BRICKS : TEX.OAK_PLANKS;
-    pushBox(verts, -0.10, 0.04, -0.62, 0.06, 0.20, -0.46, { top: tex, bottom: tex, side: tex }, 0.0);
+    // Distinct 3D voxel silhouettes & accurate textures per item type (no more brick apples or plank diamonds!)
+    if (blockId === ITEM.STICK) {
+      const wood = { top: TEX.OAK_LOG_TOP, bottom: TEX.OAK_LOG_TOP, side: TEX.OAK_LOG_SIDE };
+      pushBox(verts, -0.05, -0.02, -0.57, 0.01, 0.34, -0.51, wood, 0.0);
+    } else if (blockId === ITEM.APPLE) {
+      const red = { top: TEX.BED_TOP, bottom: TEX.BED_TOP, side: TEX.BED_TOP };
+      const stem = { top: TEX.OAK_LOG_TOP, bottom: TEX.OAK_LOG_TOP, side: TEX.OAK_LOG_SIDE };
+      pushBox(verts, -0.10, 0.03, -0.62, 0.04, 0.17, -0.48, red, 0.0);
+      pushBox(verts, -0.04, 0.17, -0.56, -0.01, 0.22, -0.53, stem, 0.0);
+    } else if (itemDef.category === 'food') {
+      const isCooked = blockId === ITEM.COOKED_PORK || blockId === ITEM.COOKED_BEEF || blockId === ITEM.COOKED_CHICKEN;
+      const tex = isCooked ? TEX.DIRT : TEX.BED_SIDE;
+      pushBox(verts, -0.12, 0.04, -0.62, 0.06, 0.12, -0.48, { top: tex, bottom: tex, side: tex }, 0.0);
+    } else if (blockId === ITEM.DIAMOND) {
+      const d = { top: TEX.DIAMOND_MAT, bottom: TEX.DIAMOND_MAT, side: TEX.DIAMOND_MAT };
+      pushBox(verts, -0.09, 0.05, -0.60, 0.03, 0.17, -0.48, d, 0.0);
+    } else if (blockId === ITEM.IRON_INGOT || blockId === ITEM.GOLD_INGOT) {
+      const mTex = blockId === ITEM.GOLD_INGOT ? TEX.GOLD_BLOCK : TEX.IRON_MAT;
+      pushBox(verts, -0.12, 0.04, -0.60, 0.06, 0.11, -0.50, { top: mTex, bottom: mTex, side: mTex }, 0.0);
+    } else if (blockId === ITEM.COAL) {
+      const cTex = { top: TEX.OBSIDIAN, bottom: TEX.OBSIDIAN, side: TEX.OBSIDIAN };
+      pushBox(verts, -0.09, 0.04, -0.60, 0.03, 0.15, -0.48, cTex, 0.0);
+    } else if (blockId === ITEM.WOOL) {
+      const wTex = { top: TEX.SNOW, bottom: TEX.SNOW, side: TEX.SNOW };
+      pushBox(verts, -0.11, 0.03, -0.62, 0.05, 0.19, -0.46, wTex, 0.0);
+    } else {
+      const tex = TEX.OAK_PLANKS;
+      pushBox(verts, -0.10, 0.04, -0.62, 0.06, 0.20, -0.46, { top: tex, bottom: tex, side: tex }, 0.0);
+    }
   } else if (blockId && isBlockItem(blockId)) {
-    const s = 0.175; // half-size (0.35 cube)
-    const cx = -0.08;
-    const cy = 0.14;
-    const cz = -0.58;
-    const flags = isBlockEmissive(blockId) ? 1.0 : 0.0;
-    pushBox(
-      verts,
-      cx - s, cy - s, cz - s,
-      cx + s, cy + s, cz + s,
-      {
-        top: getFaceTexture(blockId, 'top'),
-        bottom: getFaceTexture(blockId, 'bottom'),
-        side: getFaceTexture(blockId, 'side'),
-      },
-      flags
-    );
+    if (isBlockCross(blockId)) {
+      // Flat upright card for held flowers & tall grass instead of a floating cube
+      const fTex = getFaceTexture(blockId, 'side');
+      pushBox(verts, -0.12, 0.00, -0.56, 0.08, 0.28, -0.54, { top: fTex, bottom: fTex, side: fTex }, 0.0);
+    } else {
+      const s = 0.175; // half-size (0.35 cube)
+      const cx = -0.08;
+      const cy = 0.14;
+      const cz = -0.58;
+      const flags = isBlockEmissive(blockId) ? 1.0 : 0.0;
+      pushBox(
+        verts,
+        cx - s, cy - s, cz - s,
+        cx + s, cy + s, cz + s,
+        {
+          top: getFaceTexture(blockId, 'top'),
+          bottom: getFaceTexture(blockId, 'bottom'),
+          side: getFaceTexture(blockId, 'side'),
+        },
+        flags
+      );
+    }
   }
 
   return new Float32Array(verts);

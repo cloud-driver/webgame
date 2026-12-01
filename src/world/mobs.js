@@ -122,7 +122,23 @@ export class EntityManager {
     if (idx !== -1) this.boats.splice(idx, 1);
   }
 
-  findBoatNearRay(eyePos, fwdDir, maxDist = 5.2) {
+  hasLineOfSight(world, x0, y0, z0, x1, y1, z1) {
+    if (!world) return true;
+    const dx = x1 - x0;
+    const dy = y1 - y0;
+    const dz = z1 - z0;
+    const dist = Math.hypot(dx, dy, dz);
+    const steps = Math.max(2, Math.ceil(dist * 3));
+    for (let s = 1; s < steps; s++) {
+      const t = s / steps;
+      if (isBlockSolid(world.getBlock(x0 + dx * t, y0 + dy * t, z0 + dz * t))) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  findBoatNearRay(eyePos, fwdDir, maxDist = 5.2, world = null) {
     let best = null;
     let bestDist = maxDist;
     for (const b of this.boats) {
@@ -132,7 +148,7 @@ export class EntityManager {
       const dist = Math.hypot(dx, dy, dz);
       if (dist > bestDist || dist < 0.25) continue;
       const dot = (dx * fwdDir[0] + dy * fwdDir[1] + dz * fwdDir[2]) / dist;
-      if (dot > 0.88) {
+      if (dot > 0.88 && this.hasLineOfSight(world, eyePos[0], eyePos[1], eyePos[2], b.x, b.y + 0.35, b.z)) {
         best = b;
         bestDist = dist;
       }
@@ -360,7 +376,7 @@ export class EntityManager {
    * Checks if player punched/attacked a nearby mob; deals damage, makes it jump, flash,
    * emit hit sparks, flee with sound, and drops loot when killed!
    */
-  tryPunchMob(eyePos, fwdDir, sound, particles, damage = 2) {
+  tryPunchMob(eyePos, fwdDir, sound, particles, damage = 2, world = null) {
     for (let i = 0; i < this.mobs.length; i++) {
       const m = this.mobs[i];
       const dx = m.x - eyePos[0];
@@ -369,7 +385,7 @@ export class EntityManager {
       const dist = Math.hypot(dx, dy, dz);
       if (dist > 4.2 || dist < 0.2) continue;
       const dot = (dx * fwdDir[0] + dy * fwdDir[1] + dz * fwdDir[2]) / dist;
-      if (dot > 0.91) {
+      if (dot > 0.91 && this.hasLineOfSight(world, eyePos[0], eyePos[1], eyePos[2], m.x, m.y + 0.65, m.z)) {
         m.hp -= damage;
         m.fleeTimer = 3.5;
         m.hurtFlash = 0.28;
@@ -473,8 +489,12 @@ export class EntityManager {
       const pdx = playerPos[0] - m.x;
       const pdz = playerPos[2] - m.z;
       const distToPlayer2 = pdx * pdx + pdz * pdz;
-      if (distToPlayer2 > 75 * 75) {
+      if (distToPlayer2 > 75 * 75 || m.y < -8) {
         this.mobs.splice(i, 1);
+        continue;
+      }
+      // Pause physics if the mob's chunk is currently unloaded (prevents falling into void on low render distance)
+      if (!world.getChunk(Math.floor(m.x) >> 4, Math.floor(m.z) >> 4)) {
         continue;
       }
 
@@ -509,17 +529,35 @@ export class EntityManager {
       } else if (m.type === 'zombie') {
         // Hunt player or nearest villager
         let targetX = playerPos[0], targetZ = playerPos[2], bestD2 = distToPlayer2;
+        let targetVillager = null;
         for (const other of this.mobs) {
-          if (other.type !== 'villager') continue;
+          if (other.type !== 'villager' || other.hp <= 0) continue;
           const d2 = (other.x - m.x) ** 2 + (other.z - m.z) ** 2;
           if (d2 < 18 * 18 && d2 < bestD2) {
             bestD2 = d2; targetX = other.x; targetZ = other.z;
+            targetVillager = other;
           }
         }
         if (bestD2 < 26 * 26 && bestD2 > 1.35 * 1.35) {
           m.aiState = 'chase';
           m.targetYaw = Math.atan2(targetX - m.x, targetZ - m.z);
           desiredSpeed = baseSpd;
+        } else if (targetVillager && bestD2 <= 1.65 * 1.65 && Math.abs(targetVillager.y - m.y) < 1.8 && m.attackCooldown <= 0) {
+          m.attackCooldown = 1.2;
+          const vdx = targetVillager.x - m.x;
+          const vdz = targetVillager.z - m.z;
+          const vDist = Math.max(0.2, Math.hypot(vdx, vdz));
+          m.targetYaw = Math.atan2(vdx, vdz);
+          targetVillager.hp -= 3;
+          targetVillager.hurtFlash = 0.3;
+          targetVillager.fleeTimer = 3.5;
+          targetVillager.aiState = 'flee';
+          targetVillager.kbx = (vdx / vDist) * 4.5;
+          targetVillager.kbz = (vdz / vDist) * 4.5;
+          targetVillager.vy = 4.2;
+          if (sound) sound.playMobHurt('villager');
+          if (particles) particles.spawnMobHit(targetVillager.x, targetVillager.y + 0.4, targetVillager.z);
+          desiredSpeed = 0;
         } else if (distToPlayer2 <= 1.85 * 1.85 && Math.abs(playerPos[1] - m.y) < 1.8 && onPlayerHit && m.attackCooldown <= 0) {
           m.attackCooldown = 1.1;
           m.targetYaw = Math.atan2(pdx, pdz);
@@ -691,16 +729,21 @@ export class EntityManager {
         m.targetYaw -= 1.2;
       }
 
-      // Vertical resolve
-      const ny = m.y + m.vy * step;
-      if (m.vy < 0 && isBlockSolid(world.getBlock(m.x, ny, m.z))) {
-        m.y = Math.floor(ny) + 1.001;
-        m.vy = 0;
-        m.onGround = true;
-      } else {
+      // Vertical resolve with sub-stepping to prevent high-speed fall tunneling
+      const vSub = Math.max(1, Math.ceil(Math.abs(m.vy * step) / 0.4));
+      const vDt = step / vSub;
+      let landed = false;
+      for (let vs = 0; vs < vSub; vs++) {
+        const ny = m.y + m.vy * vDt;
+        if (m.vy < 0 && isBlockSolid(world.getBlock(m.x, ny, m.z))) {
+          m.y = Math.floor(ny) + 1.001;
+          m.vy = 0;
+          landed = true;
+          break;
+        }
         m.y = ny;
-        m.onGround = false;
       }
+      m.onGround = landed;
 
       // Smooth leg swing amplitude & grazing grass nibble particles
       const targetLegAmp = m.curSpeed > 0.15 ? Math.min(0.75, m.curSpeed * 0.34) : 0.0;
@@ -718,6 +761,11 @@ export class EntityManager {
         if (under === BLOCK.GRASS) {
           particles.spawnFootstep(m.x + Math.sin(m.yaw) * 0.45, m.y, m.z + Math.cos(m.yaw) * 0.45, BLOCK.GRASS, 1);
         }
+      }
+      // Remove mobs killed during update (e.g., villager slain by zombie)
+      if (m.hp <= 0) {
+        this.mobs.splice(i, 1);
+        continue;
       }
     }
 
@@ -860,9 +908,13 @@ export class EntityManager {
         const pdz = playerPos[2] - it.z;
         const dist = Math.hypot(pdx, pdy, pdz);
         if (dist < 0.85) {
-          if (onPickupItem(it.id, it.count)) {
+          const rem = onPickupItem(it.id, it.count);
+          if (rem <= 0) {
             this.droppedItems.splice(i, 1);
             continue;
+          } else if (rem < it.count) {
+            it.count = rem;
+            it.pickupDelay = 0.4;
           }
         } else if (dist < 2.5) {
           const pull = (1 - dist / 2.5) * 14.0;

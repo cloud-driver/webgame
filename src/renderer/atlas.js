@@ -1,5 +1,5 @@
 // Procedural 16x16 pixel-art texture atlas generator (16x16 tiles = 256x256 texture)
-import { TEX, BLOCK_DEFS } from '../world/blocks.js';
+import { BLOCK, TEX, BLOCK_DEFS } from '../world/blocks.js';
 
 export const ATLAS_TILES = 16;
 export const TILE_SIZE = 16;
@@ -633,18 +633,34 @@ export function createBlockIcon(atlasCanvas, blockId) {
     return c.toDataURL();
   }
 
-  const drawFace = (tileIdx, transform, brightness) => {
+  const drawFace = (tileIdx, transform, brightness, srcH = 16, dstH = 16) => {
     const sx = (tileIdx % ATLAS_TILES) * TILE_SIZE;
     const sy = Math.floor(tileIdx / ATLAS_TILES) * TILE_SIZE;
+    // Draw face onto a tiny scratch canvas first so `source-atop` shades ONLY opaque pixels (keeps Glass transparent!)
+    const fCanvas = document.createElement('canvas');
+    fCanvas.width = 16;
+    fCanvas.height = dstH;
+    const fCtx = fCanvas.getContext('2d');
+    fCtx.imageSmoothingEnabled = false;
+    fCtx.drawImage(atlasCanvas, sx, sy, TILE_SIZE, srcH, 0, 0, 16, dstH);
+    if (brightness < 1) {
+      fCtx.globalCompositeOperation = 'source-atop';
+      fCtx.fillStyle = `rgba(0,0,0,${(1 - brightness).toFixed(2)})`;
+      fCtx.fillRect(0, 0, 16, dstH);
+    }
     ctx.save();
     ctx.transform(...transform);
-    ctx.drawImage(atlasCanvas, sx, sy, TILE_SIZE, TILE_SIZE, 0, 0, 16, 16);
-    if (brightness < 1) {
-      ctx.fillStyle = `rgba(0,0,0,${(1 - brightness).toFixed(2)})`;
-      ctx.fillRect(0, 0, 16, 16);
-    }
+    ctx.drawImage(fCanvas, 0, 0);
     ctx.restore();
   };
+
+  if (blockId === BLOCK.BED) {
+    // Half-height 3D bed icon
+    drawFace(def.textures.top, [1.15, 0.57, -1.15, 0.57, 24, 14], 1.0);
+    drawFace(def.textures.side, [1.15, 0.57, 0, 0.72, 5.6, 23.1], 0.82);
+    drawFace(def.textures.side, [1.15, -0.57, 0, 0.72, 24, 32.2], 0.65);
+    return c.toDataURL();
+  }
 
   // Top diamond face
   drawFace(def.textures.top, [1.15, 0.57, -1.15, 0.57, 24, 5], 1.0);

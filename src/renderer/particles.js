@@ -40,7 +40,9 @@ export class ParticleSystem {
 
   pushParticle(p) {
     if (this.particles.length >= MAX_PARTICLES) {
-      this.particles.shift();
+      // O(1) overwrite oldest slot via swap instead of O(N) shift()
+      this.particles[0] = p;
+      return;
     }
     this.particles.push(p);
   }
@@ -358,7 +360,10 @@ export class ParticleSystem {
       const p = this.particles[i];
       p.life -= step;
       if (p.life <= 0) {
-        this.particles.splice(i, 1);
+        // O(1) swap-and-pop removal
+        const last = this.particles.length - 1;
+        if (i !== last) this.particles[i] = this.particles[last];
+        this.particles.pop();
         continue;
       }
 
@@ -366,6 +371,10 @@ export class ParticleSystem {
       const dragPow = Math.pow(p.drag, step * 60);
       p.vx *= dragPow;
       p.vz *= dragPow;
+      if (p.gravity <= 0) {
+        // Apply vertical air drag to buoyant/explosion fireballs & smoke so blasts expand spherically!
+        p.vy *= dragPow;
+      }
 
       p.rotX += p.vRotX * step;
       p.rotY += p.vRotY * step;

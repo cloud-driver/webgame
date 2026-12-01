@@ -1,12 +1,14 @@
 // Mobile touch controls: virtual joystick, touch-drag camera look, and action buttons
 
+export function isForcedTouchMode() {
+  return new URLSearchParams(window.location.search).get('touch') === '1';
+}
+
 export function detectTouchDevice() {
-  return (
-    new URLSearchParams(window.location.search).get('touch') === '1' ||
-    'ontouchstart' in window ||
-    navigator.maxTouchPoints > 0 ||
-    window.matchMedia?.('(pointer: coarse)').matches
-  );
+  if (isForcedTouchMode()) return true;
+  const coarse = window.matchMedia?.('(pointer: coarse)').matches ?? false;
+  const anyFine = window.matchMedia?.('(any-pointer: fine)').matches ?? false;
+  return coarse && !anyFine;
 }
 
 export class TouchControls {
@@ -36,17 +38,28 @@ export class TouchControls {
     this.elBtnJump = document.getElementById('btn-touch-jump');
     this.elBtnDescend = document.getElementById('btn-touch-descend');
 
+    this.forcedTouch = isForcedTouchMode();
     if (this.isTouch) {
       document.body.classList.add('touch-device');
     }
 
-    // Also enable touch UI automatically if the user touches the screen later (e.g., hybrid 2-in-1)
+    // Dynamic input mode switching: touch enables touch UI, real mouse switches back to mouse/PointerLock
     window.addEventListener('touchstart', () => {
       if (!this.isTouch) {
         this.isTouch = true;
         document.body.classList.add('touch-device');
       }
-    }, { once: true, passive: true });
+    }, { passive: true });
+
+    const onMousePointer = (e) => {
+      if (e.pointerType === 'mouse' && this.isTouch && !this.forcedTouch) {
+        this.isTouch = false;
+        document.body.classList.remove('touch-device');
+        this.resetAll();
+      }
+    };
+    window.addEventListener('pointerdown', onMousePointer, { passive: true });
+    window.addEventListener('pointermove', onMousePointer, { passive: true });
 
     this.bindJoystick();
     this.bindLook();
@@ -58,6 +71,12 @@ export class TouchControls {
     document.body.classList.toggle('playing', playing);
     if (!playing) {
       this.resetAll();
+    }
+  }
+
+  setGameMode(mode) {
+    if (this.elBtnFly) {
+      this.elBtnFly.classList.toggle('hidden', mode !== 'creative');
     }
   }
 

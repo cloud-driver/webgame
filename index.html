@@ -2,7 +2,7 @@
 <html lang="zh-Hant">
 <head>
   <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
   <title>WebGPU Craft — 3D 方塊沙盒遊戲</title>
   <link rel="stylesheet" href="style.css" />
 </head>
@@ -20,14 +20,13 @@
 
   <!-- Debug / Status HUD (F3 to toggle) -->
   <div id="debug-hud">
-    <div class="hud-title">WebGPU Craft</div>
     <div id="hud-stats"></div>
   </div>
 
   <!-- Live Top-Right Minimap (M to toggle) -->
   <div id="minimap-wrap">
     <span class="compass-n">N</span>
-    <canvas id="minimap-canvas" width="136" height="136"></canvas>
+    <canvas id="minimap-canvas" width="146" height="146"></canvas>
   </div>
 
   <!-- Sleep Fade Overlay -->
@@ -53,10 +52,10 @@
   </div>
 
   <!-- Mobile Touch Controls (shown on touch devices while playing) -->
-  <div id="touch-controls" aria-hidden="true">
+  <div id="touch-controls">
     <div class="touch-top-bar">
       <button id="btn-touch-menu" class="touch-pill" title="選單">☰ 選單</button>
-      <button id="btn-touch-inv" class="touch-pill" title="方塊圖鑑">🎒 圖鑑</button>
+      <button id="btn-touch-inv" class="touch-pill" title="背包與合成">🎒 背包</button>
       <button id="btn-touch-fly" class="touch-pill" title="切換飛行">🕊️ 飛行</button>
       <button id="btn-touch-village" class="touch-pill" title="傳送村莊">🏘️ 村莊</button>
       <button id="btn-touch-map" class="touch-pill" title="切換小地圖">🗺️ 地圖</button>
@@ -80,17 +79,17 @@
   </div>
 
   <!-- Inventory & Crafting Modal (E key / Crafting Table) -->
-  <div id="inventory-modal" class="overlay hidden">
+  <div id="inventory-modal" class="overlay hidden" role="dialog" aria-modal="true" aria-label="背包與合成">
     <div class="panel inventory-panel">
       <div class="panel-header">
         <div class="inv-header-left">
-          <h2 id="inv-modal-title">背包與合成</h2>
           <div id="inv-mode-tabs" class="inv-tabs hidden">
             <button id="tab-survival-inv" class="inv-tab active">🎒 背包 / 合成</button>
             <button id="tab-creative-inv" class="inv-tab">🧱 創造圖鑑</button>
           </div>
+          <button id="btn-split-mode" class="inv-tab" type="button" title="切換點擊拆分 / 單格放置（行動端與滑鼠皆可用）">✂️ 拆分/單放：關</button>
         </div>
-        <button id="btn-close-inv" class="btn-icon" title="關閉 (E)">✕</button>
+        <button id="btn-close-inv" class="btn-icon" title="關閉 (E / ESC)">✕</button>
       </div>
 
       <!-- Survival Inventory + Crafting -->
@@ -110,7 +109,7 @@
           </div>
         </div>
 
-        <div class="inv-section-label">背包（左鍵拿取 / 右鍵拆分 / Shift+點擊快速移動）</div>
+        <div class="inv-section-label">背包（左鍵拿取 / 右鍵或拆分模式單放 / Shift+點擊快速移動）</div>
         <div id="backpack-grid" class="slot-grid-9"></div>
 
         <div class="inv-section-label">快捷欄 (1–9)</div>
@@ -128,7 +127,7 @@
   <div id="cursor-item" class="hidden" aria-hidden="true"></div>
 
   <!-- Death / Respawn Overlay -->
-  <div id="death-overlay" class="overlay hidden">
+  <div id="death-overlay" class="overlay hidden" role="dialog" aria-modal="true" aria-label="陣亡提示">
     <div class="panel death-panel">
       <h2>💀 你陣亡了！</h2>
       <p id="death-reason">你在生存冒險中耗盡了生命值。</p>
@@ -137,13 +136,12 @@
   </div>
 
   <!-- Start / Pause Menu Overlay -->
-  <div id="menu-overlay" class="overlay">
+  <div id="menu-overlay" class="overlay" role="dialog" aria-modal="true" aria-label="主選單">
     <div class="panel menu-panel">
       <div class="logo-row">
         <span class="badge">WebGPU</span>
         <h1>WebGPU Craft</h1>
       </div>
-      <p class="subtitle">原生 WebGPU + WGSL 驅動的 3D 體素沙盒世界</p>
 
       <button id="btn-play" class="btn-primary">開始探索</button>
 
@@ -173,7 +171,7 @@
         </label>
         <label class="setting-item checkbox-row">
           <input id="opt-sound" type="checkbox" checked />
-          <span>啟用合成音效</span>
+          <span>啟用遊戲音效</span>
         </label>
         <label class="setting-item checkbox-row">
           <input id="opt-cookie-save" type="checkbox" />
@@ -197,9 +195,9 @@
         <div><kbd>左鍵</kbd> 破壞 · <kbd>右鍵</kbd> 放置</div>
         <div><kbd>1-9</kbd> / 滾輪 切換方塊</div>
         <div><kbd>Q</kbd> / 中鍵 吸取目標方塊</div>
-        <div><kbd>E</kbd> 方塊圖鑑 · <kbd>T</kbd> 切換時段</div>
+        <div><kbd>E</kbd> 背包與合成 · <kbd>T</kbd> 切換時段</div>
         <div><kbd>F</kbd> 切換飛行 · <kbd>F3</kbd> 除錯面板</div>
-        <div><kbd>M</kbd> 小地圖 · <kbd>Z</kbd> 望遠鏡 · <kbd>V</kbd> 傳送村莊</div>
+        <div class="ctrl-nowrap"><kbd>M</kbd> 小地圖 · <kbd>Z</kbd> 望遠鏡 · <kbd>V</kbd> 傳送村莊</div>
       </div>
 
       <div class="menu-actions">
@@ -222,7 +220,7 @@
   </div>
 
   <!-- WebGPU Unsupported Fallback -->
-  <div id="error-overlay" class="overlay hidden">
+  <div id="error-overlay" class="overlay hidden" role="dialog" aria-modal="true" aria-label="WebGPU 錯誤">
     <div class="panel error-panel">
       <h2>無法啟動 WebGPU</h2>
       <p id="error-message">您的瀏覽器目前不支援 WebGPU。</p>

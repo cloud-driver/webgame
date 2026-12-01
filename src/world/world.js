@@ -118,10 +118,14 @@ export class World {
     this.chunkList = [];           // reusable flat array of active chunks
     this.chunkVersion = 0;         // incremented on chunk load/unload/edit for minimap cache
     this.edits = new Map();        // "x,y,z" -> blockId
+    this.editsByChunk = new Map(); // int32 chunkKey -> Map<"x,y,z", { wx, wy, wz, id }>
+    this._villageCache = new Map();
+    this._caveCache = new Map();
     this.lightBlocks = new Map();  // "x,y,z" -> { x, y, z, id } for O(lights) dynamic lighting & torch embers
     this.waterQueue = new Map();   // "x,y,z" -> [x, y, z] cellular automata queue for flowing water
     this.waterTimer = 0;
     this._saveTimer = null;
+    this._editsDirty = false;
     this._lastStreamPcx = 1e9;
     this._lastStreamPcz = 1e9;
     this._lastStreamRd = -1;
@@ -130,13 +134,28 @@ export class World {
     this.loadEdits();
   }
 
+  _recordEdit(wx, wy, wz, id, key = `${wx},${wy},${wz}`) {
+    this.edits.set(key, id);
+    const ck = World.chunkKey(wx >> 4, wz >> 4);
+    let bucket = this.editsByChunk.get(ck);
+    if (!bucket) {
+      bucket = new Map();
+      this.editsByChunk.set(ck, bucket);
+    }
+    bucket.set(key, { wx, wy, wz, id });
+    this._editsDirty = true;
+  }
+
   // Zero-allocation integer chunk key (supports ±32767 chunks = ±524,272 blocks)
   static chunkKey(cx, cz) {
     return ((cx & 0xFFFF) << 16) | (cz & 0xFFFF);
   }
 
   loadEdits() {
+    this.edits.clear();
+    this.editsByChunk.clear();
     this.lightBlocks.clear();
+    this._editsDirty = false;
     if (this.storage && !this.storage.isAllowed()) return;
     try {
       const raw = localStorage.getItem(this.storageKey);
@@ -144,12 +163,15 @@ export class World {
       const obj = JSON.parse(raw);
       for (const [k, v] of Object.entries(obj)) {
         const id = v | 0;
-        this.edits.set(k, id);
+        const [sx, sy, sz] = k.split(',');
+        const wx = Number(sx), wy = Number(sy), wz = Number(sz);
+        if (!Number.isFinite(wx) || !Number.isFinite(wy) || !Number.isFinite(wz)) continue;
+        this._recordEdit(wx, wy, wz, id, k);
         if (id === BLOCK.TORCH || id === BLOCK.GLOWSTONE) {
-          const [sx, sy, sz] = k.split(',');
-          this.lightBlocks.set(k, { x: Number(sx), y: Number(sy), z: Number(sz), id });
+          this.lightBlocks.set(k, { x: wx, y: wy, z: wz, id });
         }
       }
+      this._editsDirty = false;
     } catch {
       // Ignore storage errors
     }
@@ -164,19 +186,25 @@ export class World {
     }, 300);
   }
 
-  saveEdits() {
-    if (this.storage && !this.storage.isAllowed()) return;
+  saveEdits(force = false) {
+    if (this.storage && !this.storage.isAllowed()) return false;
+    if (!force && !this._editsDirty) return true;
     try {
       const obj = Object.fromEntries(this.edits);
       localStorage.setItem(this.storageKey, JSON.stringify(obj));
+      this._editsDirty = false;
+      return true;
     } catch {
-      // Ignore quota errors
+      return false;
     }
   }
 
   resetEdits() {
     this.edits.clear();
+    this.editsByChunk.clear();
     this.lightBlocks.clear();
+    this.waterQueue.clear();
+    this._editsDirty = false;
     try {
       localStorage.removeItem(this.storageKey);
     } catch {
@@ -194,7 +222,8 @@ export class World {
     this.storageKey = STORAGE_PREFIX + newSeed;
     this.noise = new Noise(newSeed);
     this.biomeNoise = new Noise(newSeed + 7919);
-    this.edits.clear();
+    this._villageCache.clear();
+    this._caveCache.clear();
     this.loadEdits();
     const oldChunks = [...this.chunks.values()];
     this.chunks.clear();
@@ -366,16 +395,23 @@ export class World {
     // 3. Stamp procedural villages & watchtowers seamlessly across chunks
     stampStructuresInChunk(this, chunk, SEA_LEVEL);
 
-    // 4. Apply saved player edits belonging to this chunk
-    for (const [key, blockId] of this.edits) {
-      const [xStr, yStr, zStr] = key.split(',');
-      const wx = Number(xStr), wy = Number(yStr), wz = Number(zStr);
-      const cx = Math.floor(wx / CHUNK_SIZE);
-      const cz = Math.floor(wz / CHUNK_SIZE);
-      if (cx === chunk.cx && cz === chunk.cz) {
-        const lx = wx - baseX;
-        const lz = wz - baseZ;
-        chunk.setLocal(lx, wy, lz, blockId);
+    // 4. Apply saved player edits belonging to this chunk in O(chunkEdits), zero string splits!
+    const chunkEdits = this.editsByChunk.get(chunk.key);
+    if (chunkEdits) {
+      for (const [editKey, e] of chunkEdits) {
+        const lx = e.wx - baseX;
+        const lz = e.wz - baseZ;
+        chunk.setLocal(lx, e.wy, lz, e.id);
+        // Sync lightBlocks when saved edits remove or add village torches/glowstone
+        if (e.id === BLOCK.TORCH || e.id === BLOCK.GLOWSTONE) {
+          this.lightBlocks.set(editKey, { x: e.wx, y: e.wy, z: e.wz, id: e.id });
+        } else {
+          this.lightBlocks.delete(editKey);
+        }
+        // Re-wake saved water sources or channels so waterfalls resume flowing after reload!
+        if (e.id === BLOCK.WATER || e.id === BLOCK.AIR) {
+          this.scheduleWaterAround(e.wx, e.wy, e.wz);
+        }
       }
     }
 
@@ -474,6 +510,7 @@ export class World {
     if (!chunk) return false;
     const lx = x & 15;
     const lz = z & 15;
+    const prevId = chunk.getLocal(lx, y, lz);
     const id = level > 0 ? BLOCK.WATER : BLOCK.AIR;
     chunk.setLocal(lx, y, lz, id, level);
     chunk.rebuildColumnSurface(lx, lz);
@@ -485,9 +522,14 @@ export class World {
     if (lz === 0) this.markChunkDirty(cx, cz - 1);
     if (lz === CHUNK_SIZE - 1) this.markChunkDirty(cx, cz + 1);
 
+    // Always remove ghost torch/glowstone light if washed away by flowing water!
+    if (prevId === BLOCK.TORCH || prevId === BLOCK.GLOWSTONE) {
+      this.lightBlocks.delete(`${x},${y},${z}`);
+    }
+
     if (persistSource) {
       const editKey = `${x},${y},${z}`;
-      this.edits.set(editKey, id);
+      this._recordEdit(x, y, z, id, editKey);
       this.lightBlocks.delete(editKey);
       this.scheduleSaveEdits();
     }
@@ -634,7 +676,7 @@ export class World {
     if (lz === CHUNK_SIZE - 1) this.markChunkDirty(cx, cz + 1);
 
     const editKey = `${x},${y},${z}`;
-    this.edits.set(editKey, id);
+    this._recordEdit(x, y, z, id, editKey);
     if (id === BLOCK.TORCH || id === BLOCK.GLOWSTONE) {
       this.lightBlocks.set(editKey, { x, y, z, id });
     } else {
@@ -696,6 +738,13 @@ export class World {
       }
     }
     if (unloaded.length > 0) {
+      // Remove lightBlocks belonging to unloaded chunks to prevent unbounded Map growth & ghost lights
+      const unloadedKeys = new Set(unloaded.map((ch) => ch.key));
+      for (const [lk, lb] of this.lightBlocks) {
+        if (unloadedKeys.has(World.chunkKey(lb.x >> 4, lb.z >> 4))) {
+          this.lightBlocks.delete(lk);
+        }
+      }
       this.chunkList = [...this.chunks.values()];
       this.chunkVersion++;
     }
@@ -703,30 +752,46 @@ export class World {
   }
 
   getCaveEntranceInRegion(crx, crz) {
+    const cacheKey = ((crx & 0xFFFF) << 16) | (crz & 0xFFFF);
+    if (this._caveCache.has(cacheKey)) {
+      return this._caveCache.get(cacheKey);
+    }
+
     const GRID = 64;
     let mx, mz;
     if (crx === 0 && crz === 0) {
-      // Guaranteed scenic open-air cave entrance ~20-34 blocks from spawn, outside the starter village!
-      for (let deg = 15; deg < 375; deg += 30) {
+      // Guaranteed scenic open-air cave entrance inside positive (0, 0) region, outside starter village!
+      for (let deg = 12; deg <= 78; deg += 11) {
         const rad = (deg * Math.PI) / 180;
-        const cx = Math.round(Math.cos(rad) * 24);
-        const cz = Math.round(Math.sin(rad) * 24);
+        const cx = Math.round(Math.cos(rad) * 26) + 8;
+        const cz = Math.round(Math.sin(rad) * 26) + 8;
         const h = this.getTerrainHeight(cx, cz);
         if (h > SEA_LEVEL + 2 && !isInsideAnyVillage(this, cx, cz, SEA_LEVEL, 26)) {
           mx = cx; mz = cz; break;
         }
       }
-      if (mx === undefined) return null;
+      if (mx === undefined) {
+        this._caveCache.set(cacheKey, null);
+        return null;
+      }
     } else {
-      if (hash2D(crx, crz, this.seed + 1701) > 0.65) return null;
+      if (hash2D(crx, crz, this.seed + 1701) > 0.65) {
+        this._caveCache.set(cacheKey, null);
+        return null;
+      }
       mx = crx * GRID + 12 + Math.floor(hash2D(crx, crz, this.seed + 1721) * (GRID - 24));
       mz = crz * GRID + 12 + Math.floor(hash2D(crx, crz, this.seed + 1741) * (GRID - 24));
       const h = this.getTerrainHeight(mx, mz);
-      if (h <= SEA_LEVEL + 2 || isInsideAnyVillage(this, mx, mz, SEA_LEVEL, 26)) return null;
+      if (h <= SEA_LEVEL + 2 || isInsideAnyVillage(this, mx, mz, SEA_LEVEL, 26)) {
+        this._caveCache.set(cacheKey, null);
+        return null;
+      }
     }
     const startY = this.getTerrainHeight(mx, mz);
     const dir = hash2D(mx, mz, this.seed + 1777) * Math.PI * 2;
-    return { x: mx, y: startY, z: mz, dir };
+    const res = { x: mx, y: startY, z: mz, dir };
+    this._caveCache.set(cacheKey, res);
+    return res;
   }
 
   carveCaveEntrancesInChunk(chunk) {
@@ -741,9 +806,9 @@ export class World {
         const cave = this.getCaveEntranceInRegion(crx + dx, crz + dz);
         if (!cave) continue;
 
-        // Bounding box early-out
-        if (baseX + 16 < cave.x - 32 || baseX > cave.x + 32 ||
-            baseZ + 16 < cave.z - 32 || baseZ > cave.z + 32) {
+        // Bounding box early-out (±42 covers full 30*1.15 + radius 3.85 = 38.35 reach with no flat chunk-edge wall)
+        if (baseX + 16 < cave.x - 42 || baseX > cave.x + 42 ||
+            baseZ + 16 < cave.z - 42 || baseZ > cave.z + 42) {
           continue;
         }
 
@@ -822,15 +887,27 @@ export class World {
   }
 
   getSpawnPoint() {
-    // Pick a nice spot above sea level near origin
+    // Pick a safe dry spot near origin, avoiding tree trunks, cacti, and open-air cave mouths
+    const cave0 = this.getCaveEntranceInRegion(0, 0);
     for (let r = 0; r < 32; r++) {
       for (let angle = 0; angle < 8; angle++) {
         const x = Math.round(Math.cos(angle * Math.PI / 4) * r);
         const z = Math.round(Math.sin(angle * Math.PI / 4) * r);
         const h = this.getTerrainHeight(x, z);
-        if (h > SEA_LEVEL + 1 && h < 34) {
-          return [x + 0.5, h + 2.2, z + 0.5];
+        if (h <= SEA_LEVEL + 1 || h >= 34) continue;
+        if (cave0 && (x - cave0.x) ** 2 + (z - cave0.z) ** 2 < 81) continue;
+        // Skip desert cacti spots
+        const temp = this.biomeNoise.fbm2D(x * 0.007 + 400, z * 0.007 - 300, 2);
+        if (temp > 0.24 && hash2D(x, z, this.seed + 557) < 0.02) continue;
+        // Ensure no tree trunk right on or adjacent to spawn
+        let treeBlocked = false;
+        for (let dz = -1; dz <= 1 && !treeBlocked; dz++) {
+          for (let dx = -1; dx <= 1 && !treeBlocked; dx++) {
+            if (this.hasTreeAt(x + dx, z + dz)) treeBlocked = true;
+          }
         }
+        if (treeBlocked) continue;
+        return [x + 0.5, h + 2.2, z + 0.5];
       }
     }
     const h = this.getTerrainHeight(0, 0);

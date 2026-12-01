@@ -47,7 +47,21 @@ export class WebGPURenderer {
     this.uniformData = new Float32Array(UNIFORM_FLOATS);
     this.handUniformData = new Float32Array(HAND_UNIFORM_FLOATS);
     this.handBuffer = null;
+    this.handBufferCapacity = 0;
     this.handVertexCount = 0;
+    this.deviceLost = false;
+    this.onDeviceLost = options.onDeviceLost || null;
+    this._cachedClientW = canvas.clientWidth || window.innerWidth;
+    this._cachedClientH = canvas.clientHeight || window.innerHeight;
+    if (typeof ResizeObserver !== 'undefined') {
+      this._resizeObserver = new ResizeObserver((entries) => {
+        for (const entry of entries) {
+          this._cachedClientW = Math.max(1, Math.floor(entry.contentRect.width));
+          this._cachedClientH = Math.max(1, Math.floor(entry.contentRect.height));
+        }
+      });
+      this._resizeObserver.observe(canvas);
+    }
     this.particleBuffer = null;
     this.particleBufferCapacity = 0;
     this.particleVertexCount = 0;
@@ -82,6 +96,11 @@ export class WebGPURenderer {
     this.device = await adapter.requestDevice();
     this.device.addEventListener('uncapturederror', (ev) => {
       console.error('[WebGPU Uncaptured Error]', ev.error?.message || ev.error);
+    });
+    this.device.lost.then((info) => {
+      this.deviceLost = true;
+      console.error('[WebGPU Device Lost]', info?.message || info?.reason || 'unknown');
+      this.onDeviceLost?.(info);
     });
     this.context = this.canvas.getContext('webgpu');
     this.format = navigator.gpu.getPreferredCanvasFormat();
@@ -278,7 +297,7 @@ export class WebGPURenderer {
       depthStencil: { format: 'depth24plus', depthWriteEnabled: true, depthCompare: 'less' },
     });
 
-    // 3a. Dedicated Early-Z Water pipeline (depthWriteEnabled: true + front-to-back kills 100% of water overdraw!)
+    // 3a. Dedicated Water pipeline (depthWriteEnabled: false + back-to-front so underwater glass & waterfall lakes render cleanly!)
     this.waterPipeline = this.device.createRenderPipeline({
       layout: this.device.createPipelineLayout({ bindGroupLayouts: [voxelLayout] }),
       vertex: { module: waterModule, entryPoint: 'vs_main', buffers: [voxelVertexLayout] },
@@ -294,7 +313,7 @@ export class WebGPURenderer {
         }],
       },
       primitive: { topology: 'triangle-list', cullMode: 'back', frontFace: 'ccw' },
-      depthStencil: { format: 'depth24plus', depthWriteEnabled: true, depthCompare: 'less' },
+      depthStencil: { format: 'depth24plus', depthWriteEnabled: false, depthCompare: 'less' },
     });
 
     // 3b. Transparent voxel pipeline (glass)
@@ -379,25 +398,27 @@ export class WebGPURenderer {
   }
 
   uploadHandMesh(vertexData) {
-    if (this.handBuffer) {
-      this.handBuffer.destroy();
-      this.handBuffer = null;
-    }
+    if (this.deviceLost) return;
     this.handVertexCount = vertexData.length / FLOATS_PER_VERTEX;
     if (this.handVertexCount === 0) return;
-    this.handBuffer = this.device.createBuffer({
-      size: vertexData.byteLength,
-      usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST,
-    });
+    if (vertexData.byteLength > this.handBufferCapacity) {
+      if (this.handBuffer) this.handBuffer.destroy();
+      this.handBufferCapacity = Math.max(32768, this.handBufferCapacity * 2, vertexData.byteLength);
+      this.handBuffer = this.device.createBuffer({
+        size: this.handBufferCapacity,
+        usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST,
+      });
+    }
     this.device.queue.writeBuffer(this.handBuffer, 0, vertexData);
   }
 
   uploadParticles(vertexData) {
+    if (this.deviceLost) return;
     this.particleVertexCount = vertexData.length / FLOATS_PER_VERTEX;
     if (this.particleVertexCount === 0) return;
     if (vertexData.byteLength > this.particleBufferCapacity) {
       if (this.particleBuffer) this.particleBuffer.destroy();
-      this.particleBufferCapacity = Math.max(vertexData.byteLength, 65536);
+      this.particleBufferCapacity = Math.max(65536, this.particleBufferCapacity * 2, vertexData.byteLength);
       this.particleBuffer = this.device.createBuffer({
         size: this.particleBufferCapacity,
         usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST,
@@ -407,11 +428,12 @@ export class WebGPURenderer {
   }
 
   uploadEntities(vertexData) {
+    if (this.deviceLost) return;
     this.entityVertexCount = vertexData.length / ENTITY_FLOATS_PER_VERTEX;
     if (this.entityVertexCount === 0) return;
     if (vertexData.byteLength > this.entityBufferCapacity) {
       if (this.entityBuffer) this.entityBuffer.destroy();
-      this.entityBufferCapacity = Math.max(vertexData.byteLength, 65536);
+      this.entityBufferCapacity = Math.max(65536, this.entityBufferCapacity * 2, vertexData.byteLength);
       this.entityBuffer = this.device.createBuffer({
         size: this.entityBufferCapacity,
         usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST,
@@ -421,13 +443,22 @@ export class WebGPURenderer {
   }
 
   uploadLights(lightBufferData) {
+    if (this.deviceLost) return;
     this.device.queue.writeBuffer(this.lightUniformBuffer, 0, lightBufferData);
   }
 
+  getAspect() {
+    return Math.max(1, this._cachedClientW) / Math.max(1, this._cachedClientH);
+  }
+
   resize() {
+    if (this.deviceLost) return;
     const dpr = Math.min(window.devicePixelRatio || 1, this.maxDpr);
-    const width = Math.max(1, Math.floor(this.canvas.clientWidth * dpr));
-    const height = Math.max(1, Math.floor(this.canvas.clientHeight * dpr));
+    const maxDim = this.device?.limits?.maxTextureDimension2D || 8192;
+    const cw = this._cachedClientW || this.canvas.clientWidth || 1;
+    const ch = this._cachedClientH || this.canvas.clientHeight || 1;
+    const width = Math.max(1, Math.min(maxDim, Math.floor(cw * dpr)));
+    const height = Math.max(1, Math.min(maxDim, Math.floor(ch * dpr)));
     if (this.canvas.width === width && this.canvas.height === height && this.depthTexture) {
       return;
     }
@@ -529,6 +560,7 @@ export class WebGPURenderer {
   }
 
   render(state) {
+    if (this.deviceLost) return;
     this.resize();
 
     this.frameCounter++;
@@ -686,14 +718,14 @@ export class WebGPURenderer {
       this.triangleCount += this.entityVertexCount / 3;
     }
 
-    // Dedicated Water pass (sorted FRONT-TO-BACK with depthWriteEnabled: true -> Hardware Early-Z kills overdraw!)
+    // Dedicated Water pass (sorted back-to-front with depthWriteEnabled: false so waterfalls & underwater glass stay visible!)
     if (waterChunks.length > 0) {
       const camCx = state.cameraPos[0] / 16;
       const camCz = state.cameraPos[2] / 16;
       waterChunks.sort((a, b) => {
         const da = (a.cx + 0.5 - camCx) ** 2 + (a.cz + 0.5 - camCz) ** 2;
         const db = (b.cx + 0.5 - camCx) ** 2 + (b.cz + 0.5 - camCz) ** 2;
-        return da - db; // Front-to-back!
+        return db - da; // Back-to-front!
       });
 
       pass.setPipeline(this.waterPipeline);

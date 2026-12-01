@@ -98,6 +98,70 @@ export class Inventory {
   }
 
   /**
+   * Pure check whether `count` of `id` can completely fit in the inventory without mutating slots.
+   */
+  canFitItem(id, count = 1) {
+    const def = getItemDef(id);
+    if (!def || count <= 0) return true;
+    let remaining = count;
+    const maxStack = def.maxStack || 64;
+
+    if (!isTool(id)) {
+      for (let i = 0; i < INVENTORY_SIZE && remaining > 0; i++) {
+        const s = this.slots[i];
+        if (s && s.id === id && s.count < maxStack) {
+          remaining -= Math.min(remaining, maxStack - s.count);
+        }
+      }
+    }
+    for (let i = 0; i < INVENTORY_SIZE && remaining > 0; i++) {
+      if (!this.slots[i]) {
+        remaining -= isTool(id) ? 1 : Math.min(remaining, maxStack);
+      }
+    }
+    return remaining <= 0;
+  }
+
+  /**
+   * Checks whether `count` of `id` can fit after consuming `reqMap` ingredients.
+   */
+  canFitAfterConsume(reqMap, outId, outCount) {
+    const def = getItemDef(outId);
+    if (!def || outCount <= 0) return true;
+    const simCounts = this.slots.map((s) => (s ? { id: s.id, count: s.count } : null));
+    for (const [idStr, needed] of Object.entries(reqMap)) {
+      let rem = needed;
+      const targetId = Number(idStr);
+      for (let i = INVENTORY_SIZE - 1; i >= 0 && rem > 0; i--) {
+        const s = simCounts[i];
+        if (s && s.id === targetId) {
+          const take = Math.min(rem, s.count);
+          s.count -= take;
+          rem -= take;
+          if (s.count <= 0) simCounts[i] = null;
+        }
+      }
+      if (rem > 0) return false;
+    }
+    let remaining = outCount;
+    const maxStack = def.maxStack || 64;
+    if (!isTool(outId)) {
+      for (let i = 0; i < INVENTORY_SIZE && remaining > 0; i++) {
+        const s = simCounts[i];
+        if (s && s.id === outId && s.count < maxStack) {
+          remaining -= Math.min(remaining, maxStack - s.count);
+        }
+      }
+    }
+    for (let i = 0; i < INVENTORY_SIZE && remaining > 0; i++) {
+      if (!simCounts[i]) {
+        remaining -= isTool(outId) ? 1 : Math.min(remaining, maxStack);
+      }
+    }
+    return remaining <= 0;
+  }
+
+  /**
    * Adds `count` of `id` into inventory (merges into existing stacks first, then empty slots).
    * Returns leftover count that could not fit.
    */
@@ -212,14 +276,15 @@ export class Inventory {
   }
 
   save() {
-    if (this.storage && !this.storage.isAllowed()) return;
+    if (this.storage && !this.storage.isAllowed()) return false;
     try {
       localStorage.setItem(this.storageKey, JSON.stringify({
         activeSlot: this.activeSlot,
         slots: this.slots,
       }));
+      return true;
     } catch {
-      // Ignore quota errors
+      return false;
     }
   }
 

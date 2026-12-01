@@ -232,8 +232,9 @@ export function buildChunkMesh(world, chunk) {
 
         const wx = baseX + lx;
         if (blockId === BLOCK.TORCH) {
-          emitSubBox(wx, y, wz, 0.43, 0.0, 0.43, 0.57, 0.62, 0.57, TEX.OAK_LOG_TOP, TEX.OAK_LOG_TOP, TEX.OAK_LOG_SIDE, 0.0);
-          emitSubBox(wx, y, wz, 0.41, 0.60, 0.41, 0.59, 0.78, 0.59, TEX.PARTICLE_FLAME, TEX.PARTICLE_FLAME, TEX.PARTICLE_FLAME, 1.0);
+          // Use flag 4.0 (stick) and 5.0 (emissive flame) so torches skip shadow map pass (no blocky torch shadow)
+          emitSubBox(wx, y, wz, 0.43, 0.0, 0.43, 0.57, 0.62, 0.57, TEX.OAK_LOG_TOP, TEX.OAK_LOG_TOP, TEX.OAK_LOG_SIDE, 4.0);
+          emitSubBox(wx, y, wz, 0.41, 0.60, 0.41, 0.59, 0.78, 0.59, TEX.PARTICLE_FLAME, TEX.PARTICLE_FLAME, TEX.PARTICLE_FLAME, 5.0);
         } else if (blockId === BLOCK.BED) {
           emitSubBox(wx, y, wz, 0.02, 0.18, 0.02, 0.98, 0.56, 0.98, TEX.BED_TOP, TEX.OAK_PLANKS, TEX.BED_SIDE, 0.0);
           emitSubBox(wx, y, wz, 0.04, 0.0, 0.04, 0.18, 0.18, 0.18, TEX.OAK_LOG_TOP, TEX.OAK_LOG_TOP, TEX.OAK_LOG_SIDE, 0.0);
@@ -291,7 +292,8 @@ export function buildChunkMesh(world, chunk) {
     }
     if (neighbor === blockId) return false;
     if (!isBlockTransparent(neighbor)) return false;
-    if (liquid && isBlockSolid(neighbor)) return false;
+    // Allow water faces against transparent solid blocks (GLASS, BED, OAK_LEAVES) so aquariums show water!
+    if (liquid && isBlockSolid(neighbor) && !isBlockTransparent(neighbor)) return false;
     return true;
   };
 
@@ -370,7 +372,8 @@ export function buildChunkMesh(world, chunk) {
           const b = key & 63;
           const wState = (key >> 6) & 15;
           const isUniform = (key & 0x4000) === 0;
-          const maxSpan = (b === BLOCK.WATER && wState > 0) ? 4 : CHUNK_SIZE;
+          // Water top surface uses 1x1 quads so animated sine waves stay 100% stitched to side faces (no T-junction cracks)
+          const maxSpan = (b === BLOCK.WATER && wState > 0) ? 1 : CHUNK_SIZE;
 
           let w = 1;
           let h = 1;

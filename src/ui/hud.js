@@ -49,6 +49,9 @@ export class HUD {
     this.craftingGridSize = 2; // 2 for E inventory, 3 for Crafting Table
     this.craftGrid = new Array(9).fill(null);
     this.cursorStack = null;
+    this.splitMode = false; // Touch & click split / single-place toggle
+    this._suppressInvRender = false;
+    this._lastDebugUpdate = 0;
     this.activeInvTab = 'survival'; // 'survival' | 'creative'
     this.debugVisible = true;
     this.toastTimer = null;
@@ -82,8 +85,8 @@ export class HUD {
     this.elToast = document.getElementById('toast');
     this.elMenu = document.getElementById('menu-overlay');
     this.elInvModal = document.getElementById('inventory-modal');
-    this.elInvModalTitle = document.getElementById('inv-modal-title');
     this.elInvModeTabs = document.getElementById('inv-mode-tabs');
+    this.elBtnSplitMode = document.getElementById('btn-split-mode');
     this.elTabSurvival = document.getElementById('tab-survival-inv');
     this.elTabCreative = document.getElementById('tab-creative-inv');
     this.elSurvivalView = document.getElementById('survival-inv-view');
@@ -121,6 +124,7 @@ export class HUD {
     this.elBtnRandomSeed = document.getElementById('btn-random-seed');
 
     this.inventory.onChange = () => {
+      if (this._suppressInvRender) return;
       this.renderHotbar();
       if (this.inventoryOpen) this.renderSurvivalInventory();
       this.callbacks.onSlotChange?.(this.getSelectedBlock());
@@ -323,9 +327,20 @@ export class HUD {
     this.elCursorItem.innerHTML = this.formatSlotInnerHTML(this.cursorStack);
   }
 
+  positionCursorItem(e) {
+    if (!this.elCursorItem || !e) return;
+    const cx = e.clientX ?? e.touches?.[0]?.clientX;
+    const cy = e.clientY ?? e.touches?.[0]?.clientY;
+    if (typeof cx === 'number' && typeof cy === 'number' && (cx > 0 || cy > 0)) {
+      this.elCursorItem.style.left = `${cx}px`;
+      this.elCursorItem.style.top = `${cy}px`;
+    }
+  }
+
   handleSlotClick(container, idx, e) {
     e.preventDefault();
-    const isRight = e.button === 2;
+    this.positionCursorItem(e);
+    const isRight = e.button === 2 || this.splitMode;
     const isShift = e.shiftKey;
 
     const getAt = () => (container === 'inv' ? this.inventory.slots[idx] : this.craftGrid[idx]);
@@ -409,6 +424,7 @@ export class HUD {
 
   handleCraftOutputClick(e) {
     e.preventDefault();
+    this.positionCursorItem(e);
     const size = this.craftingGridSize;
     const activeSlice = this.craftGrid.slice(0, size * size);
     const recipe = matchCraftingGrid(activeSlice, size);
@@ -427,12 +443,18 @@ export class HUD {
     };
 
     if (e.shiftKey) {
-      // Craft directly into inventory!
-      const rem = this.inventory.addItem(recipe.output.id, recipe.output.count);
-      if (rem === 0) {
-        consumeOneSet();
-        this.callbacks.onCraftSound?.();
+      // Atomic check BEFORE mutating inventory to prevent item duplication when nearly full!
+      if (!this.inventory.canFitItem(recipe.output.id, recipe.output.count)) {
+        this.showToast('背包空間不足，無法合成');
+        return;
       }
+      this._suppressInvRender = true;
+      this.inventory.addItem(recipe.output.id, recipe.output.count);
+      consumeOneSet();
+      this._suppressInvRender = false;
+      this.callbacks.onCraftSound?.();
+      this.renderHotbar();
+      this.callbacks.onSlotChange?.(this.getSelectedBlock());
     } else if (!this.cursorStack) {
       this.cursorStack = createStack(recipe.output.id, recipe.output.count);
       consumeOneSet();
@@ -461,34 +483,50 @@ export class HUD {
       this.showToast(`材料不足：需要 ${missingNames}`);
       return;
     }
-    if (this.inventory.consumeItems(req)) {
+    if (!this.inventory.canFitAfterConsume(req, recipe.output.id, recipe.output.count)) {
+      this.showToast('背包空間不足，請先清出空位');
+      return;
+    }
+    this._suppressInvRender = true;
+    const consumed = this.inventory.consumeItems(req);
+    if (consumed) {
       this.inventory.addItem(recipe.output.id, recipe.output.count);
+    }
+    this._suppressInvRender = false;
+    if (consumed) {
       this.callbacks.onCraftSound?.();
       const outDef = getItemDef(recipe.output.id);
       this.showToast(`✨ 已合成：${outDef?.name || recipe.name} ×${recipe.output.count}`);
+      this.renderHotbar();
       this.renderSurvivalInventory();
+      this.callbacks.onSlotChange?.(this.getSelectedBlock());
     }
   }
 
   returnCraftItemsToInventory() {
+    this._suppressInvRender = true;
     if (this.cursorStack) {
-      this.inventory.addItem(this.cursorStack.id, this.cursorStack.count, this.cursorStack.durability ?? null);
+      const rem = this.inventory.addItem(this.cursorStack.id, this.cursorStack.count, this.cursorStack.durability ?? null);
+      if (rem > 0) this.callbacks.onOverflowDrop?.(this.cursorStack.id, rem);
       this.cursorStack = null;
     }
     for (let i = 0; i < this.craftGrid.length; i++) {
       const s = this.craftGrid[i];
       if (s) {
-        this.inventory.addItem(s.id, s.count, s.durability ?? null);
+        const rem = this.inventory.addItem(s.id, s.count, s.durability ?? null);
+        if (rem > 0) this.callbacks.onOverflowDrop?.(s.id, rem);
         this.craftGrid[i] = null;
       }
     }
+    this._suppressInvRender = false;
+    this.renderHotbar();
     this.renderCursorItem();
+    this.callbacks.onSlotChange?.(this.getSelectedBlock());
   }
 
   renderSurvivalInventory() {
     const size = this.craftingGridSize;
     this.elCraftGridLabel.textContent = size === 3 ? '工作台合成 (3×3)' : '隨身合成 (2×2)';
-    this.elInvModalTitle.textContent = size === 3 ? '工作台 (3×3 合成)' : '背包與合成';
     this.elCraftGrid.className = `craft-grid grid-${size}`;
     this.elCraftGrid.innerHTML = '';
 
@@ -597,6 +635,11 @@ export class HUD {
 
     this.elTabSurvival?.addEventListener('click', () => this.setInvTab('survival'));
     this.elTabCreative?.addEventListener('click', () => this.setInvTab('creative'));
+    this.elBtnSplitMode?.addEventListener('click', () => {
+      this.splitMode = !this.splitMode;
+      this.elBtnSplitMode.classList.toggle('active', this.splitMode);
+      this.elBtnSplitMode.textContent = this.splitMode ? '✂️ 拆分/單放：開' : '✂️ 拆分/單放：關';
+    });
 
     this.elBtnRespawn?.addEventListener('click', () => {
       this.callbacks.onRespawn?.();
@@ -654,6 +697,7 @@ export class HUD {
     });
 
     this.elBtnReset.addEventListener('click', () => {
+      if (!window.confirm('確定要重置此世界的方塊修改與背包嗎？此操作無法復原。')) return;
       this.callbacks.onResetWorld();
       this.showToast('世界與背包已重置');
     });
@@ -711,6 +755,19 @@ export class HUD {
     if (this.elValRd) this.elValRd.textContent = String(v);
   }
 
+  setFovDisplay(v) {
+    if (this.elOptFov) this.elOptFov.value = String(v);
+    if (this.elValFov) this.elValFov.textContent = String(v);
+  }
+
+  setTimeSpeedDisplay(v) {
+    if (this.elOptTimeSpeed) this.elOptTimeSpeed.value = String(v);
+  }
+
+  setSoundDisplay(enabled) {
+    if (this.elOptSound) this.elOptSound.checked = !!enabled;
+  }
+
   setCookieBannerVisible(visible) {
     this.elCookieBanner?.classList.toggle('hidden', !visible);
   }
@@ -730,6 +787,9 @@ export class HUD {
 
   updateDebug(info) {
     if (!this.debugVisible) return;
+    const now = performance.now();
+    if (now - this._lastDebugUpdate < 200) return;
+    this._lastDebugUpdate = now;
     const modeLabel = info.gameMode === 'creative'
       ? (info.flying ? '創造 (飛行)' : '創造')
       : (info.inWater ? '生存 (水中)' : '生存');

@@ -233,7 +233,7 @@ fn vs_main(in: VoxelIn) -> VoxelOut {
   var tileIdx: i32 = -1;
   if (isTiled) {
     let enc = in.flags - 10.0;
-    mode = floor(enc * 0.01);
+    mode = floor((enc + 0.5) * 0.01);
     tileIdx = i32(round(enc - mode * 100.0));
   }
 
@@ -257,8 +257,14 @@ fn vs_main(in: VoxelIn) -> VoxelOut {
   out.normal = in.normal;
   out.uv = in.uv;
   out.ao = in.ao;
-  // Clear wind-sway vertex flag (3.0 / 4.0) before fragment stage
-  out.flags = select(mode, 0.0, mode > 2.5);
+  // Map shadow-skipping torch flame (5.0) to emissive (1.0), and foliage/torch stick (3.0/4.0) to 0.0
+  var fragFlags = mode;
+  if (mode > 4.5 && mode < 5.5) {
+    fragFlags = 1.0;
+  } else if (mode > 2.5) {
+    fragFlags = 0.0;
+  }
+  out.flags = fragFlags;
   out.tileIdx = tileIdx;
   return out;
 }
@@ -360,7 +366,9 @@ fn fs_main(in: VoxelOut) -> @location(0) vec4<f32> {
     let waterBase = texCol.rgb * (hemiAmbient + sunColor * max(dot(nWave, sunDir), 0.0) * 0.52 * day * shadowFactor + pointLight * 1.0);
     let reflCol = mix(u.skyHorizon.rgb, u.skyZenith.rgb, 0.52) * (0.72 + 0.22 * day);
 
-    let halfVec = normalize(sunDir + viewDir);
+    let rawHalf = sunDir + viewDir;
+    let halfLen = length(rawHalf);
+    let halfVec = select(vec3<f32>(0.0, 1.0, 0.0), rawHalf / halfLen, halfLen > 0.001);
     let sunSpec = pow(max(dot(nWave, halfVec), 0.0), 96.0) * 1.45 * day * shadowFactor;
 
     lit = mix(waterBase, reflCol, fresnel * 0.62) + sunColor * sunSpec + pointLight * 0.55;
@@ -513,8 +521,10 @@ fn fs_main(in: WaterOut) -> @location(0) vec4<f32> {
   let waterBase = texCol.rgb * (hemiAmbient + sunColor * max(dot(nWave, sunDir), 0.0) * 0.52 * day * shadowFactor + pointLight);
   let reflCol = mix(u.skyHorizon.rgb, u.skyZenith.rgb, 0.52) * (0.72 + 0.22 * day);
 
-  // Algebraic sun specular (nh^64 without pow!)
-  let halfVec = normalize(sunDir + viewDir);
+  // Algebraic sun specular (nh^64 without pow!) with NaN-safe halfVec
+  let rawHalf = sunDir + viewDir;
+  let halfLen = length(rawHalf);
+  let halfVec = select(vec3<f32>(0.0, 1.0, 0.0), rawHalf / halfLen, halfLen > 0.001);
   let nh = max(dot(nWave, halfVec), 0.0);
   let nh2 = nh * nh;
   let nh4 = nh2 * nh2;

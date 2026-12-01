@@ -29,14 +29,20 @@ export function isInsideAnyVillage(world, wx, wz, seaLevel, radius = 23) {
  * Region (0, 0) ALWAYS generates a scenic starter village ~28-38 blocks from origin so players can discover it easily!
  */
 export function getVillageInRegion(world, rx, rz, seaLevel) {
+  if (!world._villageCache) world._villageCache = new Map();
+  const cacheKey = ((rx & 0xFFFF) << 16) | (rz & 0xFFFF);
+  if (world._villageCache.has(cacheKey)) {
+    return world._villageCache.get(cacheKey);
+  }
+
   let vx, vz;
   if (rx === 0 && rz === 0) {
-    // Starter village placed reliably on dry land ~26-38 blocks from spawn
+    // Starter village placed reliably inside positive (0, 0) region (~28-44 blocks from origin, never colliding with negative regions!)
     let best = null;
-    for (let deg = 0; deg < 360; deg += 30) {
+    for (let deg = 10; deg <= 80; deg += 10) {
       const rad = (deg * Math.PI) / 180;
-      const cx = Math.round(Math.cos(rad) * 32);
-      const cz = Math.round(Math.sin(rad) * 32);
+      const cx = Math.round(Math.cos(rad) * 36) + 12;
+      const cz = Math.round(Math.sin(rad) * 36) + 12;
       const h = world.getTerrainHeight(cx, cz);
       if (h > seaLevel + 1 && h < 33) {
         best = { x: cx, z: cz, y: h };
@@ -44,18 +50,24 @@ export function getVillageInRegion(world, rx, rz, seaLevel) {
       }
     }
     if (!best) {
-      const h = Math.max(seaLevel + 2, world.getTerrainHeight(30, -24));
-      best = { x: 30, z: -24, y: h };
+      const h = Math.max(seaLevel + 2, world.getTerrainHeight(36, 36));
+      best = { x: 36, z: 36, y: h };
     }
     vx = best.x;
     vz = best.z;
   } else {
     const roll = hash2D(rx, rz, world.seed + 901);
-    if (roll > 0.55) return null;
+    if (roll > 0.55) {
+      world._villageCache.set(cacheKey, null);
+      return null;
+    }
     vx = rx * VILLAGE_GRID + 24 + Math.floor(hash2D(rx, rz, world.seed + 911) * (VILLAGE_GRID - 48));
     vz = rz * VILLAGE_GRID + 24 + Math.floor(hash2D(rx, rz, world.seed + 929) * (VILLAGE_GRID - 48));
     const h = world.getTerrainHeight(vx, vz);
-    if (h <= seaLevel + 1 || h >= 34) return null;
+    if (h <= seaLevel + 1 || h >= 34) {
+      world._villageCache.set(cacheKey, null);
+      return null;
+    }
   }
 
   const centerY = world.getTerrainHeight(vx, vz);
@@ -79,7 +91,9 @@ export function getVillageInRegion(world, rx, rz, seaLevel) {
     buildings.push({ type: o.type, x: bx, y: by, z: bz, style: o.style });
   }
 
-  return { x: vx, y: centerY, z: vz, buildings };
+  const result = { x: vx, y: centerY, z: vz, buildings };
+  world._villageCache.set(cacheKey, result);
+  return result;
 }
 
 /**
