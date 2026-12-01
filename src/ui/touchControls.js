@@ -32,6 +32,7 @@ export class TouchControls {
     this.elBtnMap = document.getElementById('btn-touch-map');
     this.elBtnZoom = document.getElementById('btn-touch-zoom');
     this.elBtnVillage = document.getElementById('btn-touch-village');
+    this.elBtnLandmark = document.getElementById('btn-touch-landmark');
 
     this.elBtnBreak = document.getElementById('btn-touch-break');
     this.elBtnPlace = document.getElementById('btn-touch-place');
@@ -299,6 +300,10 @@ export class TouchControls {
     this.elBtnVillage?.addEventListener('click', (e) => {
       e.stopPropagation();
       this.callbacks.onTeleportVillage?.();
+    });
+    this.elBtnLandmark?.addEventListener('click', (e) => {
+      e.stopPropagation();
+      this.callbacks.onTeleportLandmark?.();
     });
   }
 }

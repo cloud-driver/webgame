@@ -156,6 +156,7 @@ async function main() {
     { val: 0.76, name: '夜晚' },
   ];
   let presetIdx = 0;
+  let landmarkTourIdx = 0;
 
   let viewModel = null;
 
@@ -408,6 +409,27 @@ async function main() {
     }
   });
 
+  const teleportToNextLandmark = () => {
+    const list = world.getNearbyLandmarks(0, 0, 2);
+    if (!list.length) {
+      hud.showToast('附近找不到可探索的建築');
+      return;
+    }
+    const lm = list[landmarkTourIdx % list.length];
+    landmarkTourIdx = (landmarkTourIdx + 1) % list.length;
+    const standZ = lm.z + lm.radius + 2.5;
+    const standX = lm.x + 0.5;
+    const groundY = Math.max(lm.y, world.getTerrainHeight(Math.floor(standX), Math.floor(standZ)));
+    player.pos = [standX, groundY + 2.2, standZ];
+    player.vel = [0, 0, 0];
+    player.yaw = 0; // Face -Z directly toward the landmark entrance!
+    player.pitch = -0.12;
+    const unloaded = world.updateLoadedChunks(standX, standZ, 3, 64);
+    for (const ch of unloaded) renderer.destroyChunkBuffers(ch);
+    remeshDirtyChunksImmediate();
+    hud.showToast(`${lm.icon} 探索建築：${lm.name} (${lm.x}, ${lm.z})`, 2400);
+  };
+
   // Keyboard controls
   window.addEventListener('keydown', (e) => {
     // Never hijack typing inside input/textarea/select elements (e.g., Seed input box)
@@ -502,6 +524,11 @@ async function main() {
       } else {
         hud.showToast('附近找不到村莊');
       }
+      return;
+    }
+
+    if (e.code === 'KeyG') {
+      teleportToNextLandmark();
       return;
     }
 
@@ -1009,6 +1036,10 @@ async function main() {
         entities.spawnVillagersAt(world, village);
         hud.showToast(`🏘️ 已傳送至附近村莊 (${village.x}, ${village.z})`);
       }
+    },
+    onTeleportLandmark: () => {
+      if (!isPlaying) return;
+      teleportToNextLandmark();
     },
   });
   touchControls.setGameMode(settings.gameMode);

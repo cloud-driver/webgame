@@ -1,7 +1,7 @@
 // Voxel world manager, procedural terrain + tree generator, and localStorage persistence
 import { Noise, hash2D } from '../math/noise.js';
 import { BLOCK, isBlockSolid } from './blocks.js';
-import { stampStructuresInChunk, getVillageInRegion, isInsideAnyVillage } from './structures.js';
+import { stampStructuresInChunk, getVillageInRegion, isInsideAnyVillage, getNearbyLandmarks } from './structures.js';
 
 export const CHUNK_SIZE = 16;
 export const CHUNK_HEIGHT = 64;
@@ -120,6 +120,7 @@ export class World {
     this.edits = new Map();        // "x,y,z" -> blockId
     this.editsByChunk = new Map(); // int32 chunkKey -> Map<"x,y,z", { wx, wy, wz, id }>
     this._villageCache = new Map();
+    this._landmarkCache = new Map();
     this._caveCache = new Map();
     this.lightBlocks = new Map();  // "x,y,z" -> { x, y, z, id } for O(lights) dynamic lighting & torch embers
     this.waterQueue = new Map();   // "x,y,z" -> [x, y, z] cellular automata queue for flowing water
@@ -223,6 +224,7 @@ export class World {
     this.noise = new Noise(newSeed);
     this.biomeNoise = new Noise(newSeed + 7919);
     this._villageCache.clear();
+    this._landmarkCache.clear();
     this._caveCache.clear();
     this.loadEdits();
     const oldChunks = [...this.chunks.values()];
@@ -884,6 +886,10 @@ export class World {
       }
     }
     return best;
+  }
+
+  getNearbyLandmarks(px, pz, rangeRegions = 2) {
+    return getNearbyLandmarks(this, px, pz, SEA_LEVEL, rangeRegions);
   }
 
   getSpawnPoint() {

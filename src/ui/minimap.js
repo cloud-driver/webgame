@@ -124,6 +124,28 @@ export class Minimap {
     ctx.imageSmoothingEnabled = false;
     ctx.drawImage(this.offscreen, 0, 0, w, h);
 
+    // Draw nearby explorable landmarks (gold diamonds) & village center (emerald square)
+    const scale = w / size;
+    if (world.getNearbyLandmarks) {
+      const landmarks = world.getNearbyLandmarks(px, pz, 1);
+      for (const lm of landmarks) {
+        const lx = (lm.x - px + r) * scale;
+        const lz = (lm.z - pz + r) * scale;
+        if (lx < 4 || lx > w - 4 || lz < 4 || lz > h - 4) continue;
+        ctx.fillStyle = '#fbbf24';
+        ctx.strokeStyle = 'rgba(0,0,0,0.85)';
+        ctx.lineWidth = 1.2;
+        ctx.beginPath();
+        ctx.moveTo(lx, lz - 4.2);
+        ctx.lineTo(lx + 4.2, lz);
+        ctx.lineTo(lx, lz + 4.2);
+        ctx.lineTo(lx - 4.2, lz);
+        ctx.closePath();
+        ctx.fill();
+        ctx.stroke();
+      }
+    }
+
     // Draw nearby mobs as tiny colored dots by species
     const mobColors = {
       villager: '#10b981',
@@ -133,7 +155,6 @@ export class Minimap {
       chicken: '#fde047',
       zombie: '#ef4444',
     };
-    const scale = w / size;
     for (let i = 0; i < mobs.length; i++) {
       const m = mobs[i];
       const mx = (m.x - px + r) * scale;
