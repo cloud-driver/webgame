@@ -10,6 +10,7 @@ import {
   isBlockLiquid,
   isBlockEmissive,
   isBlockCross,
+  isBlockCustomMesh,
   getFaceTexture,
 } from './blocks.js';
 import { CHUNK_SIZE, CHUNK_HEIGHT } from './world.js';
@@ -221,26 +222,148 @@ export function buildChunkMesh(world, chunk) {
     }
   };
 
+  const selfPower = chunk.power;
+  const isRedstoneConnectable = (id) =>
+    id === BLOCK.REDSTONE_WIRE ||
+    id === BLOCK.REDSTONE_TORCH ||
+    id === BLOCK.REDSTONE_TORCH_OFF ||
+    id === BLOCK.LEVER_OFF ||
+    id === BLOCK.LEVER_ON ||
+    id === BLOCK.PRESSURE_PLATE ||
+    id === BLOCK.REDSTONE_LAMP_OFF ||
+    id === BLOCK.REDSTONE_LAMP_ON ||
+    id === BLOCK.WOOD_DOOR_CLOSED ||
+    id === BLOCK.WOOD_DOOR_OPEN ||
+    id === BLOCK.WOOD_DOOR_TOP_CLOSED ||
+    id === BLOCK.WOOD_DOOR_TOP_OPEN ||
+    id === BLOCK.TNT;
+
   for (let y = 0; y <= maxY; y++) {
     const yRow = y * CHUNK_SIZE;
     for (let lz = 0; lz < CHUNK_SIZE; lz++) {
       const wz = baseZ + lz;
       const zRow = (yRow + lz) * CHUNK_SIZE;
       for (let lx = 0; lx < CHUNK_SIZE; lx++) {
-        const blockId = selfBlocks[zRow + lx];
-        if (blockId < BLOCK.TALL_GRASS) continue; // Fast skip all standard cubes (IDs 0..23)
+        const idx = zRow + lx;
+        const blockId = selfBlocks[idx];
+        if (!isBlockCustomMesh(blockId)) continue;
 
         const wx = baseX + lx;
         if (blockId === BLOCK.TORCH) {
           // Use flag 4.0 (stick) and 5.0 (emissive flame) so torches skip shadow map pass (no blocky torch shadow)
           emitSubBox(wx, y, wz, 0.43, 0.0, 0.43, 0.57, 0.62, 0.57, TEX.OAK_LOG_TOP, TEX.OAK_LOG_TOP, TEX.OAK_LOG_SIDE, 4.0);
           emitSubBox(wx, y, wz, 0.41, 0.60, 0.41, 0.59, 0.78, 0.59, TEX.PARTICLE_FLAME, TEX.PARTICLE_FLAME, TEX.PARTICLE_FLAME, 5.0);
-        } else if (blockId === BLOCK.BED) {
-          emitSubBox(wx, y, wz, 0.02, 0.18, 0.02, 0.98, 0.56, 0.98, TEX.BED_TOP, TEX.OAK_PLANKS, TEX.BED_SIDE, 0.0);
-          emitSubBox(wx, y, wz, 0.04, 0.0, 0.04, 0.18, 0.18, 0.18, TEX.OAK_LOG_TOP, TEX.OAK_LOG_TOP, TEX.OAK_LOG_SIDE, 0.0);
-          emitSubBox(wx, y, wz, 0.82, 0.0, 0.04, 0.96, 0.18, 0.18, TEX.OAK_LOG_TOP, TEX.OAK_LOG_TOP, TEX.OAK_LOG_SIDE, 0.0);
-          emitSubBox(wx, y, wz, 0.04, 0.0, 0.82, 0.18, 0.18, 0.96, TEX.OAK_LOG_TOP, TEX.OAK_LOG_TOP, TEX.OAK_LOG_SIDE, 0.0);
-          emitSubBox(wx, y, wz, 0.82, 0.0, 0.82, 0.96, 0.18, 0.96, TEX.OAK_LOG_TOP, TEX.OAK_LOG_TOP, TEX.OAK_LOG_SIDE, 0.0);
+        } else if (blockId === BLOCK.REDSTONE_TORCH || blockId === BLOCK.REDSTONE_TORCH_OFF) {
+          const isOn = blockId === BLOCK.REDSTONE_TORCH;
+          const headTex = isOn ? TEX.REDSTONE_TORCH_ON : TEX.REDSTONE_TORCH_OFF;
+          emitSubBox(wx, y, wz, 0.43, 0.0, 0.43, 0.57, 0.60, 0.57, TEX.OAK_LOG_TOP, TEX.OAK_LOG_TOP, TEX.OAK_LOG_SIDE, 4.0);
+          emitSubBox(wx, y, wz, 0.39, 0.58, 0.39, 0.61, 0.78, 0.61, headTex, headTex, headTex, isOn ? 5.0 : 4.0);
+        } else if (blockId === BLOCK.REDSTONE_WIRE) {
+          const lit = selfPower[idx] > 0;
+          const wTex = lit ? TEX.REDSTONE_WIRE_ON : TEX.REDSTONE_WIRE_OFF;
+          const wFlag = lit ? 5.0 : 4.0;
+          // Center redstone dust dot
+          emitSubBox(wx, y, wz, 0.36, 0.0, 0.36, 0.64, 0.055, 0.64, wTex, wTex, wTex, wFlag);
+          // Auto-connect arms in ±X / ±Z (including 1-block step-up / step-down wires!)
+          const conn = (dx, dz) => (
+            isRedstoneConnectable(getLocalFast(lx + dx, y, lz + dz)) ||
+            getLocalFast(lx + dx, y + 1, lz + dz) === BLOCK.REDSTONE_WIRE ||
+            getLocalFast(lx + dx, y - 1, lz + dz) === BLOCK.REDSTONE_WIRE
+          );
+          if (conn(1, 0))  emitSubBox(wx, y, wz, 0.60, 0.0, 0.41, 1.00, 0.05, 0.59, wTex, wTex, wTex, wFlag);
+          if (conn(-1, 0)) emitSubBox(wx, y, wz, 0.00, 0.0, 0.41, 0.40, 0.05, 0.59, wTex, wTex, wTex, wFlag);
+          if (conn(0, 1))  emitSubBox(wx, y, wz, 0.41, 0.0, 0.60, 0.59, 0.05, 1.00, wTex, wTex, wTex, wFlag);
+          if (conn(0, -1)) emitSubBox(wx, y, wz, 0.41, 0.0, 0.00, 0.59, 0.05, 0.40, wTex, wTex, wTex, wFlag);
+        } else if (blockId === BLOCK.LEVER_OFF || blockId === BLOCK.LEVER_ON) {
+          const isOn = blockId === BLOCK.LEVER_ON;
+          // Cobblestone base plate
+          emitSubBox(wx, y, wz, 0.25, 0.0, 0.25, 0.75, 0.16, 0.75, TEX.COBBLESTONE, TEX.COBBLESTONE, TEX.COBBLESTONE, 4.0);
+          // Stepped angled lever handle (tilts left when OFF, right & glowing tip when ON)
+          if (isOn) {
+            emitSubBox(wx, y, wz, 0.48, 0.14, 0.44, 0.60, 0.36, 0.56, TEX.OAK_LOG_SIDE, TEX.OAK_LOG_SIDE, TEX.OAK_LOG_SIDE, 4.0);
+            emitSubBox(wx, y, wz, 0.56, 0.32, 0.44, 0.68, 0.54, 0.56, TEX.OAK_LOG_SIDE, TEX.OAK_LOG_SIDE, TEX.OAK_LOG_SIDE, 4.0);
+            emitSubBox(wx, y, wz, 0.62, 0.48, 0.42, 0.74, 0.62, 0.58, TEX.REDSTONE_TORCH_ON, TEX.REDSTONE_TORCH_ON, TEX.REDSTONE_TORCH_ON, 5.0);
+          } else {
+            emitSubBox(wx, y, wz, 0.40, 0.14, 0.44, 0.52, 0.36, 0.56, TEX.OAK_LOG_SIDE, TEX.OAK_LOG_SIDE, TEX.OAK_LOG_SIDE, 4.0);
+            emitSubBox(wx, y, wz, 0.32, 0.32, 0.44, 0.44, 0.54, 0.56, TEX.OAK_LOG_SIDE, TEX.OAK_LOG_SIDE, TEX.OAK_LOG_SIDE, 4.0);
+            emitSubBox(wx, y, wz, 0.26, 0.48, 0.42, 0.38, 0.62, 0.58, TEX.REDSTONE_TORCH_OFF, TEX.REDSTONE_TORCH_OFF, TEX.REDSTONE_TORCH_OFF, 4.0);
+          }
+        } else if (blockId === BLOCK.PRESSURE_PLATE) {
+          const pressed = selfPower[idx] > 0;
+          const h = pressed ? 0.032 : 0.085;
+          emitSubBox(wx, y, wz, 0.08, 0.0, 0.08, 0.92, h, 0.92, TEX.STONE, TEX.STONE, TEX.COBBLESTONE, 4.0);
+        } else if (
+          blockId === BLOCK.WOOD_DOOR_CLOSED ||
+          blockId === BLOCK.WOOD_DOOR_OPEN ||
+          blockId === BLOCK.WOOD_DOOR_TOP_CLOSED ||
+          blockId === BLOCK.WOOD_DOOR_TOP_OPEN
+        ) {
+          const isTop = blockId === BLOCK.WOOD_DOOR_TOP_CLOSED || blockId === BLOCK.WOOD_DOOR_TOP_OPEN;
+          const isOpen = blockId === BLOCK.WOOD_DOOR_OPEN || blockId === BLOCK.WOOD_DOOR_TOP_OPEN;
+          const doorTex = isTop ? TEX.WOOD_DOOR : TEX.WOOD_DOOR_BOTTOM;
+          // Auto-align door plane with flanking walls (supports both North-South & East-West doorways cleanly!)
+          const checkY = isTop ? (y - 1) : y;
+          const wallZ = isBlockSolid(getLocalFast(lx, checkY, lz - 1)) && isBlockSolid(getLocalFast(lx, checkY, lz + 1));
+          const wallX = isBlockSolid(getLocalFast(lx - 1, checkY, lz)) && isBlockSolid(getLocalFast(lx + 1, checkY, lz));
+          const alongZ = wallZ && !wallX;
+
+          if (!alongZ) {
+            if (!isOpen) {
+              emitSubBox(wx, y, wz, 0.0, 0.0, 0.41, 1.0, 1.0, 0.59, TEX.OAK_PLANKS, TEX.OAK_PLANKS, doorTex, 0.0);
+            } else {
+              emitSubBox(wx, y, wz, 0.0, 0.0, 0.0, 0.18, 1.0, 1.0, TEX.OAK_PLANKS, TEX.OAK_PLANKS, doorTex, 0.0);
+            }
+          } else {
+            if (!isOpen) {
+              emitSubBox(wx, y, wz, 0.41, 0.0, 0.0, 0.59, 1.0, 1.0, TEX.OAK_PLANKS, TEX.OAK_PLANKS, doorTex, 0.0);
+            } else {
+              emitSubBox(wx, y, wz, 0.0, 0.0, 0.0, 1.0, 1.0, 0.18, TEX.OAK_PLANKS, TEX.OAK_PLANKS, doorTex, 0.0);
+            }
+          }
+        } else if (blockId === BLOCK.BED || blockId === BLOCK.BED_HEAD) {
+          const isHead = blockId === BLOCK.BED_HEAD;
+          const partner = isHead ? BLOCK.BED : BLOCK.BED_HEAD;
+          // Detect direction toward partner half so both blocks fuse seamlessly into a full 2-block-long bed!
+          let pdx = 0, pdz = 0;
+          if (getLocalFast(lx + 1, y, lz) === partner) pdx = 1;
+          else if (getLocalFast(lx - 1, y, lz) === partner) pdx = -1;
+          else if (getLocalFast(lx, y, lz + 1) === partner) pdz = 1;
+          else if (getLocalFast(lx, y, lz - 1) === partner) pdz = -1;
+
+          const x0 = pdx === -1 ? 0.0 : 0.03;
+          const x1 = pdx ===  1 ? 1.0 : 0.97;
+          const z0 = pdz === -1 ? 0.0 : 0.03;
+          const z1 = pdz ===  1 ? 1.0 : 0.97;
+
+          // Mattress + crimson quilt body
+          emitSubBox(wx, y, wz, x0, 0.18, z0, x1, 0.56, z1, TEX.BED_BLANKET, TEX.OAK_PLANKS, TEX.BED_SIDE, 0.0);
+
+          // 3D raised white pillow on the outer half of the BED_HEAD block!
+          if (isHead) {
+            let px0 = 0.10, px1 = 0.90, pz0 = 0.10, pz1 = 0.46;
+            if (pdx === 1)       { px0 = 0.08; px1 = 0.46; pz0 = 0.10; pz1 = 0.90; }
+            else if (pdx === -1) { px0 = 0.54; px1 = 0.92; pz0 = 0.10; pz1 = 0.90; }
+            else if (pdz === 1)  { px0 = 0.10; px1 = 0.90; pz0 = 0.08; pz1 = 0.46; }
+            else if (pdz === -1) { px0 = 0.10; px1 = 0.90; pz0 = 0.54; pz1 = 0.92; }
+            emitSubBox(wx, y, wz, px0, 0.56, pz0, px1, 0.64, pz1, TEX.SNOW, TEX.SNOW, TEX.SNOW, 0.0);
+          }
+
+          // Wooden legs ONLY on the two outer corners (never in the middle seam of the 2-block bed!)
+          const hasPartner = pdx !== 0 || pdz !== 0;
+          if (!hasPartner || pdx !== -1 && pdz !== -1) {
+            if (!hasPartner || (pdx === 1 || pdz === 1)) {
+              emitSubBox(wx, y, wz, 0.04, 0.0, 0.04, 0.18, 0.18, 0.18, TEX.OAK_LOG_TOP, TEX.OAK_LOG_TOP, TEX.OAK_LOG_SIDE, 0.0);
+            }
+          }
+          if (!hasPartner || (pdx === -1 || pdz === 1)) {
+            emitSubBox(wx, y, wz, 0.82, 0.0, 0.04, 0.96, 0.18, 0.18, TEX.OAK_LOG_TOP, TEX.OAK_LOG_TOP, TEX.OAK_LOG_SIDE, 0.0);
+          }
+          if (!hasPartner || (pdx === 1 || pdz === -1)) {
+            emitSubBox(wx, y, wz, 0.04, 0.0, 0.82, 0.18, 0.18, 0.96, TEX.OAK_LOG_TOP, TEX.OAK_LOG_TOP, TEX.OAK_LOG_SIDE, 0.0);
+          }
+          if (!hasPartner || (pdx === -1 || pdz === -1)) {
+            emitSubBox(wx, y, wz, 0.82, 0.0, 0.82, 0.96, 0.18, 0.96, TEX.OAK_LOG_TOP, TEX.OAK_LOG_TOP, TEX.OAK_LOG_SIDE, 0.0);
+          }
         } else if (isBlockCross(blockId)) {
           const texIdx = getFaceTexture(blockId, 'side');
           const tx = (texIdx % ATLAS_TILES) * TILE_STEP;
@@ -271,11 +394,7 @@ export function buildChunkMesh(world, chunk) {
   }
 
   // Helper: checks if a block is a standard full cube (eligible for greedy meshing)
-  const isStandardCube = (id) =>
-    id !== BLOCK.AIR &&
-    id !== BLOCK.TORCH &&
-    id !== BLOCK.BED &&
-    !isBlockCross(id);
+  const isStandardCube = (id) => id !== BLOCK.AIR && !isBlockCustomMesh(id);
 
   // Reusable corner coordinate buffers for emitQuadTo (zero GC!)
   const c0 = [0, 0, 0], c1 = [0, 0, 0], c2 = [0, 0, 0], c3 = [0, 0, 0];

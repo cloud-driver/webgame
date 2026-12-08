@@ -97,8 +97,10 @@ export function buildHandMesh(blockId) {
 
   // 3. Held 3D item / tool / block at the front end of the forearm
   const itemDef = ITEM_DEFS[blockId];
-  if (blockId === BLOCK.TORCH) {
-    // Slender 3D wooden torch stick + glowing flame tip
+  if (blockId === BLOCK.TORCH || blockId === BLOCK.REDSTONE_TORCH) {
+    const isRed = blockId === BLOCK.REDSTONE_TORCH;
+    const tipTex = isRed ? TEX.REDSTONE_TORCH_ON : TEX.PARTICLE_FLAME;
+    // Slender 3D wooden torch stick + glowing flame/redstone tip
     pushBox(
       verts,
       -0.06, -0.02, -0.58,
@@ -110,7 +112,7 @@ export function buildHandMesh(blockId) {
       verts,
       -0.07, 0.32, -0.59,
        0.03, 0.44, -0.49,
-      { top: TEX.PARTICLE_FLAME, bottom: TEX.PARTICLE_FLAME, side: TEX.PARTICLE_FLAME },
+      { top: tipTex, bottom: tipTex, side: tipTex },
       1.0
     );
   } else if (itemDef && itemDef.category === 'tool') {

@@ -135,8 +135,8 @@ fn fs_main(in: SkyOut) -> @location(0) vec4<f32> {
   let grad = pow(up, 0.52);
   var col = mix(u.skyHorizon.rgb, u.skyZenith.rgb, grad);
 
-  // Atmospheric Mie forward scattering glow around sun
-  let sunDir = normalize(u.sunDir.xyz);
+  // Atmospheric Mie forward scattering glow around sun (u.sunDir.xyz is pre-normalized on CPU)
+  let sunDir = u.sunDir.xyz;
   let sunDot = dot(dir, sunDir);
   let dayVis = smoothstep(-0.12, 0.18, sunDir.y);
   let sunsetFactor = clamp(1.0 - abs(sunDir.y) * 2.4, 0.0, 1.0) * smoothstep(-0.18, 0.22, sunDir.y);
@@ -315,9 +315,11 @@ fn fs_main(in: VoxelOut) -> @location(0) vec4<f32> {
     discard;
   }
 
-  let sunDir = normalize(u.sunDir.xyz);
+  let sunDir = u.sunDir.xyz;
   let day = u.sunDir.w;
-  let viewDir = normalize(u.cameraPos.xyz - in.worldPos);
+  let toCam = u.cameraPos.xyz - in.worldPos;
+  let dist = length(toCam);
+  let viewDir = toCam / max(dist, 0.001);
   let t = u.cameraPos.w;
   let isEmissive = in.flags > 0.5 && in.flags < 1.5;
   let isWater = in.flags > 1.5 && in.flags < 2.5;
@@ -386,8 +388,7 @@ fn fs_main(in: VoxelOut) -> @location(0) vec4<f32> {
     lit += vec3<f32>(0.35, 0.78, 1.0) * caustic;
   }
 
-  // Distance atmospheric fog (or underwater fog)
-  let dist = length(in.worldPos - u.cameraPos.xyz);
+  // Distance atmospheric fog (reusing precomputed dist above!)
   var fogColor = u.skyHorizon.rgb;
   var fogStart = u.skyZenith.w;
   var fogEnd = u.skyHorizon.w;
@@ -479,7 +480,7 @@ fn fs_main(in: WaterOut) -> @location(0) vec4<f32> {
   );
   let texCol = textureSample(atlasTex, atlasSampler, sampleUV);
 
-  let sunDir = normalize(u.sunDir.xyz);
+  let sunDir = u.sunDir.xyz;
   let day = u.sunDir.w;
   let toCam = u.cameraPos.xyz - in.worldPos;
   let dist = length(toCam);
@@ -688,8 +689,11 @@ fn sampleEntityShadow(worldPos: vec3<f32>, normal: vec3<f32>) -> f32 {
 @fragment
 fn fs_main(in: EntityOut) -> @location(0) vec4<f32> {
   let n = normalize(in.normal);
-  let shadow = sampleEntityShadow(in.worldPos, n);
-  let sunDir = normalize(u.sunDir.xyz);
+  var shadow = 1.0;
+  if (u.sunDir.y > 0.04) {
+    shadow = sampleEntityShadow(in.worldPos, n);
+  }
+  let sunDir = u.sunDir.xyz;
   let day = u.sunDir.w;
   let ndl = max(dot(n, sunDir), 0.0);
 

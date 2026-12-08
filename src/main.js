@@ -16,6 +16,7 @@ import { Minimap } from './ui/minimap.js';
 import { WorldMap } from './ui/worldMap.js';
 import { TouchControls, detectTouchDevice } from './ui/touchControls.js';
 import { Inventory } from './game/inventory.js';
+import { FurnaceManager } from './game/furnace.js';
 import { StorageManager } from './game/storage.js';
 import {
   ITEM,
@@ -121,6 +122,7 @@ async function main() {
   const entities = new EntityManager();
   const minimap = new Minimap();
   const inventory = new Inventory(world.seed, storage);
+  const furnaces = new FurnaceManager(world.seed, storage);
 
   const settings = {
     gameMode: savedMeta ? savedMeta.gameMode : 'survival', // 'survival' | 'creative'
@@ -175,6 +177,7 @@ async function main() {
     if (!storage.isAllowed()) return false;
     const okEdits = world.saveEdits(forceEdits);
     const okInv = inventory.save();
+    furnaces.save();
     const okMeta = storage.saveWorldMeta({
       seed: world.seed,
       gameMode: settings.gameMode,
@@ -212,6 +215,7 @@ async function main() {
     const newSpawn = world.getSpawnPoint();
     player.respawn(newSpawn);
     inventory.setSeed(world.seed);
+    furnaces.setSeed(world.seed);
     hud.setDeathVisible(false);
     wasDead = false;
 
@@ -312,9 +316,10 @@ async function main() {
         const bx = Math.floor(homeBedSpawn[0]);
         const by = Math.floor(homeBedSpawn[1] - 1.0);
         const bz = Math.floor(homeBedSpawn[2]);
-        // Verify bed still exists before respawning at it
+        // Verify bed (foot or head) still exists before respawning at it
         const b = world.getBlock(bx, by, bz);
-        if (b === BLOCK.BED || world.getBlock(bx, by - 1, bz) === BLOCK.BED) {
+        const bLow = world.getBlock(bx, by - 1, bz);
+        if (b === BLOCK.BED || b === BLOCK.BED_HEAD || bLow === BLOCK.BED || bLow === BLOCK.BED_HEAD) {
           targetSpawn = homeBedSpawn;
         } else {
           homeBedSpawn = null;
@@ -328,6 +333,9 @@ async function main() {
     },
     onCraftSound: () => {
       sound.playCraft();
+    },
+    onFurnaceChanged: () => {
+      furnaces.scheduleSave();
     },
     onRenderDistanceChange: (v) => {
       settings.renderDistance = v;
@@ -371,6 +379,7 @@ async function main() {
       clearTransientWorldEntities();
       world.resetEdits();
       inventory.resetStorage();
+      furnaces.resetStorage();
       storage.clearWorldMeta();
       entities.spawnInitialMobs(world, player.pos);
     },
@@ -392,6 +401,11 @@ async function main() {
   hud.setSoundDisplay(!sound.muted);
   hud.setStorageConsentDisplay(storage.isAllowed());
   hud.setCookieBannerVisible(storage.needsPrompt());
+  furnaces.onChange = () => {
+    if (hud.inventoryOpen && hud.activeFurnace) {
+      hud.renderSurvivalInventory();
+    }
+  };
   if (savedMeta) {
     hud.showToast(`💾 已從存檔恢復世界（種子碼：${world.seed}）`, 2400);
   }
@@ -480,7 +494,7 @@ async function main() {
   });
 
   const teleportToNextLandmark = () => {
-    const list = world.getNearbyLandmarks(0, 0, 2);
+    const list = world.getNearbyLandmarks(player.pos[0], player.pos[2], 4);
     if (!list.length) {
       hud.showToast('附近找不到可探索的建築');
       return;
@@ -710,6 +724,11 @@ async function main() {
           const b = world.getBlock(bx, by, bz);
           if (b === BLOCK.AIR || b === BLOCK.BEDROCK || b === BLOCK.OBSIDIAN) continue;
           world.setBlock(bx, by, bz, BLOCK.AIR, true);
+          if (b === BLOCK.FURNACE || b === BLOCK.FURNACE_LIT) {
+            for (const d of furnaces.removeFurnace(bx, by, bz)) {
+              entities.spawnDroppedItem(bx + 0.5, by + 0.5, bz + 0.5, d.id, d.count);
+            }
+          }
           if (b === BLOCK.TNT) {
             // Chain-ignite nearby TNT!
             if (entities.primedTNTs.length < 24) {
@@ -736,6 +755,32 @@ async function main() {
   const elSleepOverlay = document.getElementById('sleep-overlay');
   let isSleeping = false;
 
+  const clearMultiBlockPartner = (bx, by, bz, brokenId) => {
+    if (brokenId === BLOCK.BED || brokenId === BLOCK.BED_HEAD) {
+      const partner = brokenId === BLOCK.BED ? BLOCK.BED_HEAD : BLOCK.BED;
+      const dirs = [[1, 0], [-1, 0], [0, 1], [0, -1]];
+      for (const [dx, dz] of dirs) {
+        if (world.getBlock(bx + dx, by, bz + dz) === partner) {
+          world.setBlock(bx + dx, by, bz + dz, BLOCK.AIR);
+          particles.spawnBlockBreak(bx + dx, by, bz + dz, partner, 8);
+          break;
+        }
+      }
+    } else if (brokenId === BLOCK.WOOD_DOOR_CLOSED || brokenId === BLOCK.WOOD_DOOR_OPEN) {
+      const above = world.getBlock(bx, by + 1, bz);
+      if (above === BLOCK.WOOD_DOOR_TOP_CLOSED || above === BLOCK.WOOD_DOOR_TOP_OPEN) {
+        world.setBlock(bx, by + 1, bz, BLOCK.AIR);
+        particles.spawnBlockBreak(bx, by + 1, bz, above, 8);
+      }
+    } else if (brokenId === BLOCK.WOOD_DOOR_TOP_CLOSED || brokenId === BLOCK.WOOD_DOOR_TOP_OPEN) {
+      const below = world.getBlock(bx, by - 1, bz);
+      if (below === BLOCK.WOOD_DOOR_CLOSED || below === BLOCK.WOOD_DOOR_OPEN) {
+        world.setBlock(bx, by - 1, bz, BLOCK.AIR);
+        particles.spawnBlockBreak(bx, by - 1, bz, below, 8);
+      }
+    }
+  };
+
   const breakWithSupportCascade = (bx, by, bz, collectDrops = false, heldId = 0) => {
     const b = world.getBlock(bx, by, bz);
     if (b === BLOCK.AIR) return false;
@@ -745,6 +790,15 @@ async function main() {
     particles.spawnBlockBreak(bx, by, bz, b, 18);
     sound.playBreak(def?.sound || 'stone');
 
+    // Synchronously remove the partner half of a 2-block Bed or 2-tall Oak Door (without duplicating drops!)
+    clearMultiBlockPartner(bx, by, bz, b);
+
+    if (b === BLOCK.FURNACE || b === BLOCK.FURNACE_LIT) {
+      for (const d of furnaces.removeFurnace(bx, by, bz)) {
+        entities.spawnDroppedItem(bx + 0.5, by + 0.5, bz + 0.5, d.id, d.count);
+      }
+    }
+
     if (collectDrops) {
       const drops = getBlockDrops(b, heldId);
       for (const d of drops) {
@@ -752,12 +806,13 @@ async function main() {
       }
     }
 
-    // Cascade upward: pop any unsupported torch, flower, tall grass, cactus, or bed above!
+    // Cascade upward: pop any unsupported torch, flower, tall grass, cactus, door, or bed above!
     let cy = by + 1;
     while (cy < 63) {
       const above = world.getBlock(bx, cy, bz);
       if (above === BLOCK.AIR || !blockNeedsSupport(above)) break;
       world.setBlock(bx, cy, bz, BLOCK.AIR);
+      clearMultiBlockPartner(bx, cy, bz, above);
       particles.spawnBlockBreak(bx, cy, bz, above, 10);
       if (collectDrops) {
         for (const d of getBlockDrops(above, heldId)) {
@@ -959,8 +1014,55 @@ async function main() {
       return;
     }
 
-    // 2. Right-clicking / tapping Place on a Bed lets you sleep & set respawn!
-    if (hit && hit.blockId === BLOCK.BED) {
+    // 1.2 Interact with Furnace -> open Furnace Smelting UI!
+    if (hit && (hit.blockId === BLOCK.FURNACE || hit.blockId === BLOCK.FURNACE_LIT)) {
+      viewModel.triggerSwing('place');
+      setPlayingState(false);
+      player.clearInput();
+      const fState = furnaces.getOrCreate(hit.x, hit.y, hit.z);
+      hud.setInventoryOpen(true, 2, fState);
+      document.exitPointerLock?.();
+      return;
+    }
+
+    // 1.3 Toggle Redstone Lever ON / OFF!
+    if (hit && (hit.blockId === BLOCK.LEVER_OFF || hit.blockId === BLOCK.LEVER_ON)) {
+      const turningOn = hit.blockId === BLOCK.LEVER_OFF;
+      world.setBlock(hit.x, hit.y, hit.z, turningOn ? BLOCK.LEVER_ON : BLOCK.LEVER_OFF);
+      viewModel.triggerSwing('place');
+      sound.playClick(turningOn);
+      remeshDirtyChunksImmediate();
+      hud.showToast(turningOn ? '⚡ 拉桿：開啟（輸出紅石訊號）' : '⚡ 拉桿：關閉', 1100);
+      return;
+    }
+
+    // 1.4 Toggle 2-Tall Oak Door Open / Closed (clicking either bottom OR top half toggles both!)
+    if (
+      hit &&
+      (hit.blockId === BLOCK.WOOD_DOOR_CLOSED ||
+       hit.blockId === BLOCK.WOOD_DOOR_OPEN ||
+       hit.blockId === BLOCK.WOOD_DOOR_TOP_CLOSED ||
+       hit.blockId === BLOCK.WOOD_DOOR_TOP_OPEN)
+    ) {
+      const isTop = hit.blockId === BLOCK.WOOD_DOOR_TOP_CLOSED || hit.blockId === BLOCK.WOOD_DOOR_TOP_OPEN;
+      const baseY = isTop ? (hit.y - 1) : hit.y;
+      const opening = hit.blockId === BLOCK.WOOD_DOOR_CLOSED || hit.blockId === BLOCK.WOOD_DOOR_TOP_CLOSED;
+      const botCur = world.getBlock(hit.x, baseY, hit.z);
+      const topCur = world.getBlock(hit.x, baseY + 1, hit.z);
+      if (botCur === BLOCK.WOOD_DOOR_CLOSED || botCur === BLOCK.WOOD_DOOR_OPEN) {
+        world.setBlock(hit.x, baseY, hit.z, opening ? BLOCK.WOOD_DOOR_OPEN : BLOCK.WOOD_DOOR_CLOSED);
+      }
+      if (topCur === BLOCK.WOOD_DOOR_TOP_CLOSED || topCur === BLOCK.WOOD_DOOR_TOP_OPEN) {
+        world.setBlock(hit.x, baseY + 1, hit.z, opening ? BLOCK.WOOD_DOOR_TOP_OPEN : BLOCK.WOOD_DOOR_TOP_CLOSED);
+      }
+      viewModel.triggerSwing('place');
+      sound.playClick(opening);
+      remeshDirtyChunksImmediate();
+      return;
+    }
+
+    // 2. Right-clicking / tapping Place on a Bed (foot or head) lets you sleep & set respawn!
+    if (hit && (hit.blockId === BLOCK.BED || hit.blockId === BLOCK.BED_HEAD)) {
       viewModel.triggerSwing('place');
       trySleepInBed(hit.x, hit.y, hit.z);
       return;
@@ -1004,13 +1106,64 @@ async function main() {
     const def = BLOCK_DEFS[heldId];
     if (!def) return;
 
-    // Prevent placing support-dependent blocks (Torch, Bed, Flowers, Cactus) floating in mid-air!
+    // Prevent placing support-dependent blocks (Torch, Bed, Door, Flowers, Cactus) floating in mid-air!
     if (def.needsSupport) {
       const below = world.getBlock(px, py - 1, pz);
-      if (!isBlockSolid(below) || below === BLOCK.BED) {
+      if (!isBlockSolid(below) || below === BLOCK.BED || below === BLOCK.BED_HEAD || below === BLOCK.WOOD_DOOR_CLOSED || below === BLOCK.WOOD_DOOR_TOP_CLOSED) {
         hud.showToast(`⚠️ ${def.name} 需要放置在實體方塊上方`);
         return;
       }
+    }
+
+    // 5a. Place full 2-block-long Bed (Foot + Head in player's facing direction)
+    if (heldId === BLOCK.BED) {
+      const fwd = player.getForwardDir();
+      const dx = Math.abs(fwd[0]) >= Math.abs(fwd[2]) ? (fwd[0] >= 0 ? 1 : -1) : 0;
+      const dz = dx === 0 ? (fwd[2] >= 0 ? 1 : -1) : 0;
+      const hx = px + dx, hz = pz + dz;
+      const footCur = world.getBlock(px, py, pz);
+      const headCur = world.getBlock(hx, py, hz);
+      const headBelow = world.getBlock(hx, py - 1, hz);
+      const canReplace = (id) => id === BLOCK.AIR || id === BLOCK.TALL_GRASS || id === BLOCK.FLOWER_RED || id === BLOCK.FLOWER_YELLOW;
+      if (!canReplace(footCur) || !canReplace(headCur) || !isBlockSolid(headBelow) || headBelow === BLOCK.BED || headBelow === BLOCK.BED_HEAD) {
+        hud.showToast('⚠️ 床需要連續兩格平坦空間');
+        return;
+      }
+      if (player.intersectsBlock(px, py, pz) || player.intersectsBlock(hx, py, hz)) return;
+      if (world.setBlock(px, py, pz, BLOCK.BED)) {
+        world.setBlock(hx, py, hz, BLOCK.BED_HEAD);
+        viewModel.triggerSwing('place');
+        particles.spawnBlockPlace(px, py, pz, BLOCK.BED);
+        sound.playPlace('wood');
+        if (settings.gameMode === 'survival') {
+          inventory.consumeSlot(inventory.activeSlot, 1);
+        }
+        remeshDirtyChunksImmediate();
+      }
+      return;
+    }
+
+    // 5b. Place full 2-block-tall Oak Door (Bottom + Top)
+    if (heldId === BLOCK.WOOD_DOOR_CLOSED) {
+      const botCur = world.getBlock(px, py, pz);
+      const topCur = world.getBlock(px, py + 1, pz);
+      const canReplace = (id) => id === BLOCK.AIR || id === BLOCK.TALL_GRASS || id === BLOCK.FLOWER_RED || id === BLOCK.FLOWER_YELLOW;
+      if (!canReplace(botCur) || !canReplace(topCur) || py + 1 >= 63) {
+        hud.showToast('⚠️ 橡木門需要兩格高度空間');
+        return;
+      }
+      if (player.intersectsBlock(px, py, pz) || player.intersectsBlock(px, py + 1, pz)) return;
+      if (world.setBlock(px, py, pz, BLOCK.WOOD_DOOR_CLOSED)) {
+        world.setBlock(px, py + 1, pz, BLOCK.WOOD_DOOR_TOP_CLOSED);
+        viewModel.triggerSwing('place');
+        particles.spawnBlockPlace(px, py, pz, BLOCK.WOOD_DOOR_CLOSED);
+        sound.playPlace('wood');
+        if (settings.gameMode === 'survival') {
+          inventory.consumeSlot(inventory.activeSlot, 1);
+        }
+        remeshDirtyChunksImmediate();
+      }
+      return;
     }
 
     if (!def.solid || !player.intersectsBlock(px, py, pz)) {
@@ -1164,7 +1317,7 @@ async function main() {
     }
   }
 
-  // Matrices reused each frame
+  // Matrices & scratch vectors reused each frame (Zero-GC render loop!)
   const proj = createMat4();
   const view = createMat4();
   const viewProj = createMat4();
@@ -1172,6 +1325,29 @@ async function main() {
   const lightProj = createMat4();
   const lightView = createMat4();
   const lightViewProj = createMat4();
+  const _upVec = [0, 1, 0];
+  const _targetVec = [0, 0, 0];
+  const _sunEye = [0, 0, 0];
+  const _snapTarget = [0, 0, 0];
+  const _targetBlockArr = [0, 0, 0];
+  const _renderState = {
+    viewProj,
+    invViewProj,
+    lightViewProj,
+    cameraPos: null,
+    time: 0,
+    sunDir: null,
+    dayFactor: 1,
+    skyZenith: null,
+    skyHorizon: null,
+    fogStart: 0,
+    fogEnd: 0,
+    targetBlock: null,
+    underwater: false,
+    chunks: null,
+    handMVP: null,
+    heldTorchGlow: 0,
+  };
 
   let lastTime = performance.now();
   let elapsed = 0;
@@ -1285,15 +1461,17 @@ async function main() {
 
     hud.updateSurvivalBars(player);
 
-    // Emit ambient embers & smoke from nearby placed torches (O(lights), zero string splits!)
+    // Emit ambient embers & smoke from nearby placed torches, lit furnaces & redstone torches (O(lights), zero string splits!)
     if (!isPaused) {
       torchParticleTimer += dt;
       if (torchParticleTimer >= 0.14) {
         torchParticleTimer = 0;
         for (const lb of world.lightBlocks.values()) {
-          if (lb.id !== BLOCK.TORCH) continue;
+          if (lb.id !== BLOCK.TORCH && lb.id !== BLOCK.FURNACE_LIT && lb.id !== BLOCK.REDSTONE_TORCH) continue;
           if ((lb.x - player.pos[0]) ** 2 + (lb.z - player.pos[2]) ** 2 < 24 * 24) {
-            if (Math.random() < 0.65) particles.spawnTorchEmber(lb.x, lb.y, lb.z);
+            if (Math.random() < (lb.id === BLOCK.REDSTONE_TORCH ? 0.35 : 0.65)) {
+              particles.spawnTorchEmber(lb.x, lb.y, lb.z);
+            }
           }
         }
       }
@@ -1313,7 +1491,43 @@ async function main() {
       // Advance cellular-automata water flow physics (8-block spread + infinite water sources!)
       world.updateWaterFlow(dt);
 
-      // Update 3D particles & roaming mobs + primed TNT + boats + 3D dropped items
+      // Advance Sand Falling Gravity Physics!
+      const fallingList = world.popReadyFallingBlocks(8);
+      if (fallingList) {
+        for (let i = 0; i < fallingList.length; i++) {
+          const fb = fallingList[i];
+          entities.spawnFallingBlock(fb.x, fb.y, fb.z, fb.blockId);
+        }
+        remeshDirtyChunksImmediate(4);
+      }
+
+      // Advance Pressure Plates & Redstone Circuit Simulation (0..15 signal, NOT-gate, Lamps, Doors, TNT!)
+      if (world.updatePressurePlates(dt, player, entities.mobs)) {
+        sound.playClick(world.activePlates.size > 0);
+      }
+      const rsRes = world.updateRedstoneCircuit();
+      if (rsRes) {
+        if (rsRes.doorToggled) sound.playClick(true);
+        if (rsRes.triggeredTNTs.length > 0) {
+          for (const [tx, ty, tz] of rsRes.triggeredTNTs) {
+            if (world.getBlock(tx, ty, tz) === BLOCK.TNT) {
+              world.setBlock(tx, ty, tz, BLOCK.AIR);
+              entities.igniteTNT(tx, ty, tz);
+            }
+          }
+          sound.playFuse();
+          hud.showToast('⚡ 紅石訊號點燃了 TNT！快退後！');
+        }
+        remeshDirtyChunksImmediate(6);
+      }
+
+      // Advance background Furnace Smelting & live UI bars
+      furnaces.update(dt, world);
+      if (hud.inventoryOpen && hud.activeFurnace) {
+        hud.updateFurnaceBars();
+      }
+
+      // Update 3D particles & roaming mobs + primed TNT + boats + falling sand + 3D dropped items
       particles.update(dt, world);
       renderer.uploadParticles(particles.getActiveBufferView());
 
@@ -1380,10 +1594,12 @@ async function main() {
       eye[2] += (Math.random() - 0.5) * shakeIntensity;
     }
     const fwd = player.getForwardDir();
-    const target = [eye[0] + fwd[0], eye[1] + fwd[1], eye[2] + fwd[2]];
+    _targetVec[0] = eye[0] + fwd[0];
+    _targetVec[1] = eye[1] + fwd[1];
+    _targetVec[2] = eye[2] + fwd[2];
     const aspect = renderer.getAspect();
     perspectiveZO(proj, (currentFov * Math.PI) / 180, aspect, 0.1, 320.0);
-    lookAt(view, eye, target, [0, 1, 0]);
+    lookAt(view, eye, _targetVec, _upVec);
     multiply(viewProj, proj, view);
     invertMat4(invViewProj, viewProj);
 
@@ -1393,7 +1609,7 @@ async function main() {
       particles.spawnAmbientMote(player.pos[0], player.pos[1] + 1.5, player.pos[2], sky.dayFactor < 0.35);
     }
 
-    // Update dynamic point lights (Placed Torches, Glowstone, Handheld Torch, Explosions!)
+    // Update dynamic point lights (Placed Torches, Glowstone, Furnaces, Redstone Lamps/Torches, Handheld Torch, Explosions!)
     const heldId = hud.getSelectedBlock();
     const lightBuf = lights.update(dt, elapsed, world, player, heldId, entities.primedTNTs);
     renderer.uploadLights(lightBuf);
@@ -1404,37 +1620,36 @@ async function main() {
     const snapZ = Math.floor(player.pos[2] / 2) * 2;
     const shadowHalf = 52;
     orthoZO(lightProj, -shadowHalf, shadowHalf, -shadowHalf, shadowHalf, 1.0, 220.0);
-    const sunEye = [
-      snapX + sky.sunDir[0] * 95,
-      snapY + sky.sunDir[1] * 95,
-      snapZ + sky.sunDir[2] * 95,
-    ];
-    lookAt(lightView, sunEye, [snapX, snapY, snapZ], [0, 1, 0]);
+    _sunEye[0] = snapX + sky.sunDir[0] * 95;
+    _sunEye[1] = snapY + sky.sunDir[1] * 95;
+    _sunEye[2] = snapZ + sky.sunDir[2] * 95;
+    _snapTarget[0] = snapX; _snapTarget[1] = snapY; _snapTarget[2] = snapZ;
+    lookAt(lightView, _sunEye, _snapTarget, _upVec);
     multiply(lightViewProj, lightProj, lightView);
 
     const hit = isPlaying ? player.raycast(world, 7.0) : null;
     const fogEnd = settings.renderDistance * CHUNK_SIZE * 0.92;
     const fogStart = fogEnd * 0.55;
-    const heldTorchGlow = (heldId === BLOCK.TORCH || heldId === BLOCK.GLOWSTONE) ? 1.0 : 0.0;
+    const heldTorchGlow = (heldId === BLOCK.TORCH || heldId === BLOCK.GLOWSTONE || heldId === BLOCK.REDSTONE_TORCH) ? 1.0 : 0.0;
 
-    renderer.render({
-      viewProj,
-      invViewProj,
-      lightViewProj,
-      cameraPos: eye,
-      time: elapsed,
-      sunDir: sky.sunDir,
-      dayFactor: sky.dayFactor,
-      skyZenith: sky.zenith,
-      skyHorizon: sky.horizon,
-      fogStart,
-      fogEnd,
-      targetBlock: hit ? [hit.x, hit.y, hit.z] : null,
-      underwater: player.headUnderwater,
-      chunks: world.chunkList,
-      handMVP: viewModel.getMVP(aspect),
-      heldTorchGlow,
-    });
+    if (hit) {
+      _targetBlockArr[0] = hit.x; _targetBlockArr[1] = hit.y; _targetBlockArr[2] = hit.z;
+    }
+    _renderState.cameraPos = eye;
+    _renderState.time = elapsed;
+    _renderState.sunDir = sky.sunDir;
+    _renderState.dayFactor = sky.dayFactor;
+    _renderState.skyZenith = sky.zenith;
+    _renderState.skyHorizon = sky.horizon;
+    _renderState.fogStart = fogStart;
+    _renderState.fogEnd = fogEnd;
+    _renderState.targetBlock = hit ? _targetBlockArr : null;
+    _renderState.underwater = player.headUnderwater;
+    _renderState.chunks = world.chunkList;
+    _renderState.handMVP = viewModel.getMVP(aspect);
+    _renderState.heldTorchGlow = heldTorchGlow;
+
+    renderer.render(_renderState);
 
     // Capture screenshot synchronously right after WebGPU submit before swapchain clears!
     if (pendingScreenshot) {

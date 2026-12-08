@@ -176,6 +176,22 @@ const BLOCK_MINING = {
   [BLOCK.FLOWER_RED]: { hardness: 0.05 },
   [BLOCK.FLOWER_YELLOW]: { hardness: 0.05 },
   [BLOCK.TORCH]: { hardness: 0.05 },
+  [BLOCK.FURNACE]: { hardness: 2.2, tool: 'pickaxe', minTier: 1 },
+  [BLOCK.FURNACE_LIT]: { hardness: 2.2, tool: 'pickaxe', minTier: 1, drop: BLOCK.FURNACE },
+  [BLOCK.REDSTONE_ORE]: { hardness: 2.8, tool: 'pickaxe', minTier: 3, drop: BLOCK.REDSTONE_WIRE, dropCount: 4 },
+  [BLOCK.REDSTONE_WIRE]: { hardness: 0.05 },
+  [BLOCK.REDSTONE_TORCH]: { hardness: 0.05 },
+  [BLOCK.REDSTONE_TORCH_OFF]: { hardness: 0.05, drop: BLOCK.REDSTONE_TORCH },
+  [BLOCK.LEVER_OFF]: { hardness: 0.3 },
+  [BLOCK.LEVER_ON]: { hardness: 0.3, drop: BLOCK.LEVER_OFF },
+  [BLOCK.REDSTONE_LAMP_OFF]: { hardness: 0.5 },
+  [BLOCK.REDSTONE_LAMP_ON]: { hardness: 0.5, drop: BLOCK.REDSTONE_LAMP_OFF },
+  [BLOCK.PRESSURE_PLATE]: { hardness: 0.45, tool: 'pickaxe', minTier: 1 },
+  [BLOCK.WOOD_DOOR_CLOSED]: { hardness: 1.0, tool: 'axe' },
+  [BLOCK.WOOD_DOOR_OPEN]: { hardness: 1.0, tool: 'axe', drop: BLOCK.WOOD_DOOR_CLOSED },
+  [BLOCK.WOOD_DOOR_TOP_CLOSED]: { hardness: 1.0, tool: 'axe', drop: BLOCK.WOOD_DOOR_CLOSED },
+  [BLOCK.WOOD_DOOR_TOP_OPEN]: { hardness: 1.0, tool: 'axe', drop: BLOCK.WOOD_DOOR_CLOSED },
+  [BLOCK.BED_HEAD]: { hardness: 0.35, tool: 'axe', drop: BLOCK.BED },
 };
 
 export function isBlockItem(id) {
@@ -259,7 +275,7 @@ export function getBlockDrops(blockId, itemId) {
   }
 
   const dropId = info.drop || blockId;
-  return [{ id: dropId, count: 1 }];
+  return [{ id: dropId, count: info.dropCount || 1 }];
 }
 
 /**

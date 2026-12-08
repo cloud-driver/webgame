@@ -16,6 +16,27 @@ const BOX_FACES = [
 ];
 const TRI_IDX = [0, 1, 2, 0, 2, 3];
 
+// Pre-allocated zero-GC color constants for buildMesh() (eliminates hundreds of per-frame array allocations!)
+const COL = {
+  HURT_1: [1.0, 0.35, 0.35], HURT_2: [1.0, 0.4, 0.4], HURT_3: [0.95, 0.3, 0.3], HURT_4: [1.0, 0.45, 0.45], HURT_5: [0.9, 0.3, 0.3], HURT_6: [1.0, 0.5, 0.5],
+  PIG_BODY: [0.95, 0.66, 0.68], PIG_SNOUT: [0.88, 0.54, 0.58], PIG_LEG: [0.86, 0.56, 0.59], PIG_EYE: [0.12, 0.12, 0.14],
+  SHEEP_WOOL: [0.94, 0.94, 0.92], SHEEP_FACE: [0.78, 0.68, 0.58], SHEEP_LEG: [0.72, 0.62, 0.54], SHEEP_EYE: [0.10, 0.10, 0.12],
+  COW_HIDE: [0.36, 0.24, 0.16], COW_SPOT: [0.88, 0.86, 0.82], COW_HORN: [0.76, 0.74, 0.68], COW_EYE: [0.08, 0.08, 0.10],
+  CHICK_BODY: [0.96, 0.96, 0.95], CHICK_BEAK: [0.94, 0.70, 0.16], CHICK_WATTLE: [0.85, 0.16, 0.16],
+  VIL_ROBES: [[0.48, 0.32, 0.18], [0.88, 0.88, 0.84], [0.24, 0.36, 0.52]],
+  VIL_SKIN: [0.80, 0.60, 0.48], VIL_EYE: [0.16, 0.58, 0.28], VIL_LEG: [0.30, 0.22, 0.16],
+  ZOM_SKIN: [0.34, 0.56, 0.30], ZOM_SHIRT: [0.16, 0.54, 0.58], ZOM_PANTS: [0.24, 0.22, 0.48], ZOM_EYE: [0.06, 0.08, 0.06],
+  TNT_FLASH: [1.0, 1.0, 1.0], TNT_RED: [0.88, 0.22, 0.18],
+  HULL_LIGHT: [0.68, 0.52, 0.31], HULL_DARK: [0.50, 0.36, 0.20], OAR: [0.42, 0.29, 0.15],
+  SAND_BODY: [0.87, 0.81, 0.58], SAND_TOP: [0.92, 0.86, 0.64],
+  ITEM_DEFAULT: [0.90, 0.75, 0.45],
+  ITEM_PORK: [0.92, 0.56, 0.56], ITEM_PORK_FAT: [0.98, 0.88, 0.88],
+  ITEM_BEEF: [0.78, 0.18, 0.18], ITEM_BEEF_FAT: [0.96, 0.85, 0.85],
+  ITEM_CHICK: [0.96, 0.78, 0.70], ITEM_CHICK_BONE: [0.95, 0.95, 0.92],
+  ITEM_WOOL: [0.95, 0.95, 0.93], ITEM_COAL: [0.16, 0.17, 0.20], ITEM_IRON: [0.84, 0.88, 0.92],
+  ITEM_REDSTONE: [0.92, 0.14, 0.14], ITEM_SAND: [0.88, 0.82, 0.58],
+};
+
 // Zero-allocation oriented box writer into a pre-allocated Float32Array
 function writeOrientedBox(buf, writeIdx, ox, oy, oz, yaw, lx, ly, lz, hx, hy, hz, col, legPitch = 0, pivotY = 0) {
   const cy = Math.cos(yaw);
@@ -69,10 +90,11 @@ export class EntityManager {
     this.primedTNTs = [];
     this.boats = [];
     this.droppedItems = []; // 3D rotating floating mob/world dropped items!
+    this.fallingBlocks = []; // 3D gravity-driven falling sand blocks!
     this.spawnTimer = 0;
     this.animTime = 0;
-    // Pre-allocated vertex buffer (up to 24 mobs * 11 boxes + 24 primed TNTs + boats + dropped items)
-    this.vertexData = new Float32Array(440 * 36 * ENTITY_FLOATS_PER_VERTEX);
+    // Pre-allocated vertex buffer (up to 24 mobs * 11 boxes + 24 primed TNTs + boats + falling sand + dropped items)
+    this.vertexData = new Float32Array(520 * 36 * ENTITY_FLOATS_PER_VERTEX);
   }
 
   clear() {
@@ -80,6 +102,23 @@ export class EntityManager {
     this.primedTNTs.length = 0;
     this.boats.length = 0;
     this.droppedItems.length = 0;
+    this.fallingBlocks.length = 0;
+  }
+
+  spawnFallingBlock(bx, by, bz, blockId = BLOCK.SAND) {
+    if (this.fallingBlocks.length >= 48) {
+      // Safety cap: settle oldest immediately as dropped item
+      const old = this.fallingBlocks.shift();
+      this.spawnDroppedItem(old.x, old.y, old.z, old.blockId, 1);
+    }
+    this.fallingBlocks.push({
+      x: bx + 0.5,
+      y: by + 0.5,
+      z: bz + 0.5,
+      vy: 0,
+      blockId,
+      age: 0,
+    });
   }
 
   spawnDroppedItem(x, y, z, itemId, count = 1) {
@@ -314,19 +353,22 @@ export class EntityManager {
   }
 
   spawnVillagersAt(world, village) {
-    // Avoid duplicates if villagers already live near this village
+    // Avoid duplicates if villagers already live near this expanded village
     let existing = 0;
     for (const m of this.mobs) {
-      if (m.type === 'villager' && (m.x - village.x) ** 2 + (m.z - village.z) ** 2 < 24 * 24) {
+      if (m.type === 'villager' && (m.x - village.x) ** 2 + (m.z - village.z) ** 2 < 36 * 36) {
         existing++;
       }
     }
-    const toSpawn = Math.max(0, 4 - existing);
+    const toSpawn = Math.max(0, 7 - existing);
     const spots = [
-      [village.x + 4, village.z + 1],
-      [village.x - 4, village.z - 2],
-      [village.x + 2, village.z - 6],
-      [village.x - 3, village.z + 5],
+      [village.x + 5, village.z + 1],
+      [village.x - 5, village.z - 2],
+      [village.x + 2, village.z - 8],
+      [village.x - 3, village.z + 8],
+      [village.x + 15, village.z + 1],
+      [village.x - 15, village.z - 1],
+      [village.x + 1, village.z + 17],
     ];
     for (let i = 0; i < toSpawn; i++) {
       const [sx, sz] = spots[i % spots.length];
@@ -940,6 +982,59 @@ export class EntityManager {
         it.onGround = false;
       }
     }
+
+    // Update 3D Falling Gravity Blocks (Sand physics: smooth acceleration, settles into block or drops on torch!)
+    for (let i = this.fallingBlocks.length - 1; i >= 0; i--) {
+      const fb = this.fallingBlocks[i];
+      fb.age += step;
+      fb.vy = Math.max(fb.vy - 22.0 * step, -26.0);
+
+      // Sub-step vertical fall to prevent tunneling through thin floors
+      const vSub = Math.max(1, Math.ceil(Math.abs(fb.vy * step) / 0.4));
+      const vDt = step / vSub;
+      let landed = false;
+      const bx = Math.floor(fb.x);
+      const bz = Math.floor(fb.z);
+
+      for (let s = 0; s < vSub; s++) {
+        const ny = fb.y + fb.vy * vDt;
+        const bottomY = ny - 0.5;
+        if (bottomY < 0.5) {
+          this.fallingBlocks.splice(i, 1);
+          landed = true;
+          break;
+        }
+        const belowY = Math.floor(bottomY);
+        const belowBlock = world.getBlock(bx, belowY, bz);
+        if (isBlockSolid(belowBlock) || belowBlock === BLOCK.BED || belowBlock === BLOCK.WOOD_DOOR_CLOSED) {
+          const placeY = belowY + 1;
+          const destBlock = world.getBlock(bx, placeY, bz);
+          const isTorchLike = (
+            destBlock === BLOCK.TORCH ||
+            destBlock === BLOCK.REDSTONE_TORCH ||
+            destBlock === BLOCK.REDSTONE_TORCH_OFF ||
+            destBlock === BLOCK.LEVER_OFF ||
+            destBlock === BLOCK.LEVER_ON ||
+            destBlock === BLOCK.PRESSURE_PLATE
+          );
+          if (isTorchLike) {
+            // Classic Minecraft mechanic: sand falling onto a torch breaks into a dropped item!
+            this.spawnDroppedItem(bx + 0.5, placeY + 0.35, bz + 0.5, fb.blockId, 1);
+          } else {
+            world.setBlock(bx, placeY, bz, fb.blockId);
+          }
+          if (sound) sound.playPlace('sand');
+          if (particles) particles.spawnFootstep(bx + 0.5, placeY + 0.05, bz + 0.5, fb.blockId, 6);
+          this.fallingBlocks.splice(i, 1);
+          landed = true;
+          break;
+        }
+        fb.y = ny;
+      }
+      if (!landed && fb.age > 12) {
+        this.fallingBlocks.splice(i, 1);
+      }
+    }
   }
 
   buildMesh() {
@@ -956,10 +1051,10 @@ export class EntityManager {
       const hd = m.headDip;
 
       if (m.type === 'pig') {
-        const bodyCol = hurt ? [1.0, 0.35, 0.35] : [0.95, 0.66, 0.68];
-        const snoutCol = hurt ? [1.0, 0.4, 0.4] : [0.88, 0.54, 0.58];
-        const legCol = hurt ? [0.95, 0.3, 0.3] : [0.86, 0.56, 0.59];
-        const eyeCol = [0.12, 0.12, 0.14];
+        const bodyCol = hurt ? COL.HURT_1 : COL.PIG_BODY;
+        const snoutCol = hurt ? COL.HURT_2 : COL.PIG_SNOUT;
+        const legCol = hurt ? COL.HURT_3 : COL.PIG_LEG;
+        const eyeCol = COL.PIG_EYE;
 
         w = writeOrientedBox(buf, w, m.x, by, m.z, m.yaw, 0, 0.54, 0, 0.27, 0.22, 0.42, bodyCol);
         w = writeOrientedBox(buf, w, m.x, by, m.z, m.yaw, 0, 0.66 - hd, 0.46, 0.21, 0.21, 0.21, bodyCol);
@@ -971,10 +1066,10 @@ export class EntityManager {
         w = writeOrientedBox(buf, w, m.x, m.y, m.z, m.yaw, -0.16, 0.17, -0.26, 0.085, 0.17, 0.085, legCol, -legSwing, 0.17);
         w = writeOrientedBox(buf, w, m.x, m.y, m.z, m.yaw,  0.16, 0.17, -0.26, 0.085, 0.17, 0.085, legCol,  legSwing, 0.17);
       } else if (m.type === 'sheep') {
-        const woolCol = hurt ? [1.0, 0.45, 0.45] : [0.94, 0.94, 0.92];
-        const faceCol = hurt ? [1.0, 0.35, 0.35] : [0.78, 0.68, 0.58];
-        const legCol = hurt ? [0.9, 0.3, 0.3] : [0.72, 0.62, 0.54];
-        const eyeCol = [0.10, 0.10, 0.12];
+        const woolCol = hurt ? COL.HURT_4 : COL.SHEEP_WOOL;
+        const faceCol = hurt ? COL.HURT_1 : COL.SHEEP_FACE;
+        const legCol = hurt ? COL.HURT_5 : COL.SHEEP_LEG;
+        const eyeCol = COL.SHEEP_EYE;
 
         w = writeOrientedBox(buf, w, m.x, by, m.z, m.yaw, 0, 0.66, 0, 0.31, 0.27, 0.45, woolCol);
         w = writeOrientedBox(buf, w, m.x, by, m.z, m.yaw, 0, 0.84 - hd, 0.48, 0.21, 0.20, 0.22, woolCol);
@@ -986,10 +1081,10 @@ export class EntityManager {
         w = writeOrientedBox(buf, w, m.x, m.y, m.z, m.yaw, -0.17, 0.22, -0.28, 0.085, 0.22, 0.085, legCol, -legSwing, 0.22);
         w = writeOrientedBox(buf, w, m.x, m.y, m.z, m.yaw,  0.17, 0.22, -0.28, 0.085, 0.22, 0.085, legCol,  legSwing, 0.22);
       } else if (m.type === 'cow') {
-        const hideCol = hurt ? [1.0, 0.35, 0.35] : [0.36, 0.24, 0.16];
-        const spotCol = hurt ? [1.0, 0.5, 0.5] : [0.88, 0.86, 0.82];
-        const hornCol = [0.76, 0.74, 0.68];
-        const eyeCol = [0.08, 0.08, 0.10];
+        const hideCol = hurt ? COL.HURT_1 : COL.COW_HIDE;
+        const spotCol = hurt ? COL.HURT_6 : COL.COW_SPOT;
+        const hornCol = COL.COW_HORN;
+        const eyeCol = COL.COW_EYE;
 
         w = writeOrientedBox(buf, w, m.x, by, m.z, m.yaw, 0, 0.76, 0, 0.32, 0.28, 0.48, hideCol);
         w = writeOrientedBox(buf, w, m.x, by, m.z, m.yaw, 0.14, 0.82, -0.06, 0.20, 0.16, 0.22, spotCol);
@@ -1003,10 +1098,10 @@ export class EntityManager {
         w = writeOrientedBox(buf, w, m.x, m.y, m.z, m.yaw, -0.18, 0.24, -0.30, 0.09, 0.24, 0.09, hideCol, -legSwing, 0.24);
         w = writeOrientedBox(buf, w, m.x, m.y, m.z, m.yaw,  0.18, 0.24, -0.30, 0.09, 0.24, 0.09, hideCol,  legSwing, 0.24);
       } else if (m.type === 'chicken') {
-        const bodyCol = hurt ? [1.0, 0.4, 0.4] : [0.96, 0.96, 0.95];
-        const beakCol = [0.94, 0.70, 0.16];
-        const wattleCol = [0.85, 0.16, 0.16];
-        const eyeCol = [0.08, 0.08, 0.10];
+        const bodyCol = hurt ? COL.HURT_2 : COL.CHICK_BODY;
+        const beakCol = COL.CHICK_BEAK;
+        const wattleCol = COL.CHICK_WATTLE;
+        const eyeCol = COL.COW_EYE;
         const flap = (!m.onGround ? Math.sin(m.walkPhase * 4.0) * 0.12 : 0);
 
         w = writeOrientedBox(buf, w, m.x, by, m.z, m.yaw, 0, 0.34, 0, 0.16, 0.14, 0.20, bodyCol);
@@ -1020,42 +1115,31 @@ export class EntityManager {
         w = writeOrientedBox(buf, w, m.x, m.y, m.z, m.yaw, -0.07, 0.10, 0.02, 0.025, 0.10, 0.025, beakCol,  legSwing, 0.10);
         w = writeOrientedBox(buf, w, m.x, m.y, m.z, m.yaw,  0.07, 0.10, 0.02, 0.025, 0.10, 0.025, beakCol, -legSwing, 0.10);
       } else if (m.type === 'villager') {
-        const robes = [
-          [0.48, 0.32, 0.18], // Farmer brown
-          [0.88, 0.88, 0.84], // Librarian white
-          [0.24, 0.36, 0.52], // Artisan blue
-        ];
-        const robeCol = hurt ? [1.0, 0.35, 0.35] : robes[m.variant % 3];
-        const skinCol = hurt ? [1.0, 0.45, 0.45] : [0.80, 0.60, 0.48];
-        const eyeCol = [0.16, 0.58, 0.28]; // Iconic emerald eyes
-        const legCol = [0.30, 0.22, 0.16];
+        const robeCol = hurt ? COL.HURT_1 : COL.VIL_ROBES[m.variant % 3];
+        const skinCol = hurt ? COL.HURT_4 : COL.VIL_SKIN;
+        const eyeCol = COL.VIL_EYE;
+        const legCol = COL.VIL_LEG;
 
-        // Tall villager robe torso + crossed arms
         w = writeOrientedBox(buf, w, m.x, by, m.z, m.yaw, 0, 0.96, 0, 0.24, 0.38, 0.16, robeCol);
         w = writeOrientedBox(buf, w, m.x, by, m.z, m.yaw, 0, 1.00, 0.19, 0.28, 0.10, 0.10, robeCol);
-        // Classic tall villager head + iconic big nose + emerald eyes
         w = writeOrientedBox(buf, w, m.x, by, m.z, m.yaw, 0, 1.56, 0.02, 0.20, 0.24, 0.20, skinCol);
         w = writeOrientedBox(buf, w, m.x, by, m.z, m.yaw, 0, 1.46, 0.24, 0.055, 0.10, 0.06, skinCol);
         w = writeOrientedBox(buf, w, m.x, by, m.z, m.yaw, -0.09, 1.56, 0.22, 0.035, 0.035, 0.02, eyeCol);
         w = writeOrientedBox(buf, w, m.x, by, m.z, m.yaw,  0.09, 1.56, 0.22, 0.035, 0.035, 0.02, eyeCol);
-        // 2 walking legs
         w = writeOrientedBox(buf, w, m.x, m.y, m.z, m.yaw, -0.10, 0.29, 0, 0.095, 0.29, 0.095, legCol,  legSwing, 0.29);
         w = writeOrientedBox(buf, w, m.x, m.y, m.z, m.yaw,  0.10, 0.29, 0, 0.095, 0.29, 0.095, legCol, -legSwing, 0.29);
       } else if (m.type === 'zombie') {
-        const skinCol = hurt ? [1.0, 0.35, 0.35] : [0.34, 0.56, 0.30];
-        const shirtCol = hurt ? [1.0, 0.4, 0.4] : [0.16, 0.54, 0.58];
-        const pantsCol = [0.24, 0.22, 0.48];
-        const eyeCol = [0.06, 0.08, 0.06];
+        const skinCol = hurt ? COL.HURT_1 : COL.ZOM_SKIN;
+        const shirtCol = hurt ? COL.HURT_2 : COL.ZOM_SHIRT;
+        const pantsCol = COL.ZOM_PANTS;
+        const eyeCol = COL.ZOM_EYE;
 
-        // Torso + Head + Eyes
         w = writeOrientedBox(buf, w, m.x, by, m.z, m.yaw, 0, 0.96, 0, 0.23, 0.34, 0.14, shirtCol);
         w = writeOrientedBox(buf, w, m.x, by, m.z, m.yaw, 0, 1.50, 0, 0.21, 0.21, 0.21, skinCol);
         w = writeOrientedBox(buf, w, m.x, by, m.z, m.yaw, -0.08, 1.52, 0.21, 0.04, 0.035, 0.02, eyeCol);
         w = writeOrientedBox(buf, w, m.x, by, m.z, m.yaw,  0.08, 1.52, 0.21, 0.04, 0.035, 0.02, eyeCol);
-        // Outstretched zombie arms
         w = writeOrientedBox(buf, w, m.x, by, m.z, m.yaw, -0.32, 1.16, 0.26, 0.09, 0.09, 0.30, skinCol);
         w = writeOrientedBox(buf, w, m.x, by, m.z, m.yaw,  0.32, 1.16, 0.26, 0.09, 0.09, 0.30, skinCol);
-        // 2 shambling legs
         w = writeOrientedBox(buf, w, m.x, m.y, m.z, m.yaw, -0.10, 0.31, 0, 0.095, 0.31, 0.095, pantsCol,  legSwing, 0.31);
         w = writeOrientedBox(buf, w, m.x, m.y, m.z, m.yaw,  0.10, 0.31, 0, 0.095, 0.31, 0.095, pantsCol, -legSwing, 0.31);
       }
@@ -1065,56 +1149,58 @@ export class EntityManager {
       const t = this.primedTNTs[i];
       const flash = Math.floor(t.fuse * 9) % 2 === 0;
       const swell = t.fuse < 0.35 ? (1 + (0.35 - t.fuse) * 0.65) : 1.0;
-      const col = flash ? [1.0, 1.0, 1.0] : [0.88, 0.22, 0.18];
+      const col = flash ? COL.TNT_FLASH : COL.TNT_RED;
       w = writeOrientedBox(buf, w, t.x, t.y, t.z, 0, 0, 0, 0, 0.5 * swell, 0.5 * swell, 0.5 * swell, col);
     }
 
+    // 3D Falling Sand Blocks!
+    for (let i = 0; i < this.fallingBlocks.length && w < buf.length - 36 * ENTITY_FLOATS_PER_VERTEX * 2; i++) {
+      const fb = this.fallingBlocks[i];
+      w = writeOrientedBox(buf, w, fb.x, fb.y, fb.z, 0, 0, 0, 0, 0.495, 0.495, 0.495, COL.SAND_BODY);
+    }
+
     // 3D Oak Boats (hull deck, 4 walls, bench seat, animated left & right oars!)
-    const hullLight = [0.68, 0.52, 0.31];
-    const hullDark = [0.50, 0.36, 0.20];
-    const oarCol = [0.42, 0.29, 0.15];
     for (let i = 0; i < this.boats.length && w < buf.length - 36 * ENTITY_FLOATS_PER_VERTEX * 8; i++) {
       const b = this.boats[i];
       const bob = b.inWater ? Math.sin(this.animTime * 2.6 + b.x * 0.7) * 0.035 : 0;
       const by = b.y + bob;
       const oarSwing = Math.sin(b.oarPhase) * 0.55;
 
-      // Bottom floor deck
-      w = writeOrientedBox(buf, w, b.x, by, b.z, b.yaw, 0, 0.07, 0, 0.52, 0.07, 0.72, hullDark);
-      // Left & Right hull walls
-      w = writeOrientedBox(buf, w, b.x, by, b.z, b.yaw, -0.52, 0.26, 0, 0.07, 0.19, 0.74, hullLight);
-      w = writeOrientedBox(buf, w, b.x, by, b.z, b.yaw,  0.52, 0.26, 0, 0.07, 0.19, 0.74, hullLight);
-      // Bow (front) & Stern (back) walls
-      w = writeOrientedBox(buf, w, b.x, by, b.z, b.yaw, 0, 0.26,  0.72, 0.52, 0.19, 0.08, hullLight);
-      w = writeOrientedBox(buf, w, b.x, by, b.z, b.yaw, 0, 0.26, -0.72, 0.52, 0.19, 0.08, hullLight);
-      // Cross bench seat
-      w = writeOrientedBox(buf, w, b.x, by, b.z, b.yaw, 0, 0.24, -0.10, 0.46, 0.05, 0.14, hullDark);
-      // Animated Left & Right wooden oars
-      w = writeOrientedBox(buf, w, b.x, by, b.z, b.yaw, -0.76, 0.30, 0.05, 0.24, 0.04, 0.05, oarCol, oarSwing, 0.0);
-      w = writeOrientedBox(buf, w, b.x, by, b.z, b.yaw,  0.76, 0.30, 0.05, 0.24, 0.04, 0.05, oarCol, oarSwing, 0.0);
+      w = writeOrientedBox(buf, w, b.x, by, b.z, b.yaw, 0, 0.07, 0, 0.52, 0.07, 0.72, COL.HULL_DARK);
+      w = writeOrientedBox(buf, w, b.x, by, b.z, b.yaw, -0.52, 0.26, 0, 0.07, 0.19, 0.74, COL.HULL_LIGHT);
+      w = writeOrientedBox(buf, w, b.x, by, b.z, b.yaw,  0.52, 0.26, 0, 0.07, 0.19, 0.74, COL.HULL_LIGHT);
+      w = writeOrientedBox(buf, w, b.x, by, b.z, b.yaw, 0, 0.26,  0.72, 0.52, 0.19, 0.08, COL.HULL_LIGHT);
+      w = writeOrientedBox(buf, w, b.x, by, b.z, b.yaw, 0, 0.26, -0.72, 0.52, 0.19, 0.08, COL.HULL_LIGHT);
+      w = writeOrientedBox(buf, w, b.x, by, b.z, b.yaw, 0, 0.24, -0.10, 0.46, 0.05, 0.14, COL.HULL_DARK);
+      w = writeOrientedBox(buf, w, b.x, by, b.z, b.yaw, -0.76, 0.30, 0.05, 0.24, 0.04, 0.05, COL.OAR, oarSwing, 0.0);
+      w = writeOrientedBox(buf, w, b.x, by, b.z, b.yaw,  0.76, 0.30, 0.05, 0.24, 0.04, 0.05, COL.OAR, oarSwing, 0.0);
     }
 
-    // 3D Floating & Rotating Dropped Items (mob loot: pork, beef, wool, chicken, coal, iron!)
+    // 3D Floating & Rotating Dropped Items
     for (let i = 0; i < this.droppedItems.length && w < buf.length - 36 * ENTITY_FLOATS_PER_VERTEX * 2; i++) {
       const it = this.droppedItems[i];
       const bob = 0.22 + Math.sin(this.animTime * 3.4 + it.age * 2.0) * 0.07;
       const iy = it.y + bob;
-      let mainCol = [0.90, 0.75, 0.45];
+      let mainCol = COL.ITEM_DEFAULT;
       let accentCol = null;
       let sx = 0.14, sy = 0.14, sz = 0.14;
 
       if (it.id === ITEM.RAW_PORK) {
-        mainCol = [0.92, 0.56, 0.56]; accentCol = [0.98, 0.88, 0.88]; sx = 0.16; sy = 0.08; sz = 0.13;
+        mainCol = COL.ITEM_PORK; accentCol = COL.ITEM_PORK_FAT; sx = 0.16; sy = 0.08; sz = 0.13;
       } else if (it.id === ITEM.RAW_BEEF) {
-        mainCol = [0.78, 0.18, 0.18]; accentCol = [0.96, 0.85, 0.85]; sx = 0.16; sy = 0.08; sz = 0.13;
+        mainCol = COL.ITEM_BEEF; accentCol = COL.ITEM_BEEF_FAT; sx = 0.16; sy = 0.08; sz = 0.13;
       } else if (it.id === ITEM.RAW_CHICKEN) {
-        mainCol = [0.96, 0.78, 0.70]; accentCol = [0.95, 0.95, 0.92]; sx = 0.13; sy = 0.10; sz = 0.13;
+        mainCol = COL.ITEM_CHICK; accentCol = COL.ITEM_CHICK_BONE; sx = 0.13; sy = 0.10; sz = 0.13;
       } else if (it.id === ITEM.WOOL) {
-        mainCol = [0.95, 0.95, 0.93]; sx = 0.16; sy = 0.16; sz = 0.16;
+        mainCol = COL.ITEM_WOOL; sx = 0.16; sy = 0.16; sz = 0.16;
       } else if (it.id === ITEM.COAL) {
-        mainCol = [0.16, 0.17, 0.20]; sx = 0.13; sy = 0.13; sz = 0.13;
+        mainCol = COL.ITEM_COAL; sx = 0.13; sy = 0.13; sz = 0.13;
       } else if (it.id === ITEM.IRON_INGOT) {
-        mainCol = [0.84, 0.88, 0.92]; sx = 0.17; sy = 0.07; sz = 0.10;
+        mainCol = COL.ITEM_IRON; sx = 0.17; sy = 0.07; sz = 0.10;
+      } else if (it.id === BLOCK.REDSTONE_WIRE) {
+        mainCol = COL.ITEM_REDSTONE; sx = 0.14; sy = 0.07; sz = 0.14;
+      } else if (it.id === BLOCK.SAND) {
+        mainCol = COL.ITEM_SAND; sx = 0.15; sy = 0.15; sz = 0.15;
       }
 
       w = writeOrientedBox(buf, w, it.x, iy, it.z, it.yaw, 0, 0, 0, sx, sy, sz, mainCol);

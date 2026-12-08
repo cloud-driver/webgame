@@ -244,6 +244,37 @@ export const RECIPES = [
     pattern: [[ITEM.GOLD_INGOT, ITEM.GOLD_INGOT, ITEM.GOLD_INGOT], [ITEM.GOLD_INGOT, ITEM.GOLD_INGOT, ITEM.GOLD_INGOT], [ITEM.GOLD_INGOT, ITEM.GOLD_INGOT, ITEM.GOLD_INGOT]],
     output: { id: BLOCK.GOLD_BLOCK, count: 1 },
   },
+  // --- Furnace & Redstone Components ---
+  {
+    id: 'furnace', name: '熔爐', gridSize: 3,
+    pattern: [[C, C, C], [C, 0, C], [C, C, C]],
+    output: { id: BLOCK.FURNACE, count: 1 },
+  },
+  {
+    id: 'redstone_torch', name: '紅石火把', gridSize: 2,
+    pattern: [[BLOCK.REDSTONE_WIRE], [S]],
+    output: { id: BLOCK.REDSTONE_TORCH, count: 2 },
+  },
+  {
+    id: 'lever', name: '拉桿', gridSize: 2,
+    pattern: [[S], [C]],
+    output: { id: BLOCK.LEVER_OFF, count: 1 },
+  },
+  {
+    id: 'pressure_plate', name: '石質壓力板', gridSize: 2,
+    pattern: [[BLOCK.STONE, BLOCK.STONE]],
+    output: { id: BLOCK.PRESSURE_PLATE, count: 1 },
+  },
+  {
+    id: 'redstone_lamp', name: '紅石燈', gridSize: 3,
+    pattern: [[0, BLOCK.REDSTONE_WIRE, 0], [BLOCK.REDSTONE_WIRE, BLOCK.GLOWSTONE, BLOCK.REDSTONE_WIRE], [0, BLOCK.REDSTONE_WIRE, 0]],
+    output: { id: BLOCK.REDSTONE_LAMP_OFF, count: 1 },
+  },
+  {
+    id: 'wood_door', name: '橡木門', gridSize: 3,
+    pattern: [[P, P], [P, P], [P, P]],
+    output: { id: BLOCK.WOOD_DOOR_CLOSED, count: 3 },
+  },
 ];
 
 /**

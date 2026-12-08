@@ -13,6 +13,7 @@ import {
   getAvailableRecipes,
   getRecipeRequirements,
 } from '../game/crafting.js';
+import { getSmeltResult, getFuelBurnTime } from '../game/furnace.js';
 
 // Crisp inline SVGs for Health Hearts, Hunger Drumsticks, and Underwater Air Bubbles
 const SVG_HEART = (mode) => {
@@ -47,6 +48,7 @@ export class HUD {
     this.icons = new Map();
     this.inventoryOpen = false;
     this.craftingGridSize = 2; // 2 for E inventory, 3 for Crafting Table
+    this.activeFurnace = null; // non-null when interacting with a Furnace block
     this.craftGrid = new Array(9).fill(null);
     this.cursorStack = null;
     this.splitMode = false; // Touch & click split / single-place toggle
@@ -93,6 +95,14 @@ export class HUD {
     this.elCreativeView = document.getElementById('creative-inv-view');
     this.elInvGrid = document.getElementById('inventory-grid');
     this.elCraftGridLabel = document.getElementById('craft-grid-label');
+    this.elCraftTopArea = document.getElementById('craft-top-area');
+    this.elFurnaceTopArea = document.getElementById('furnace-top-area');
+    this.elFurnaceInput = document.getElementById('furnace-input');
+    this.elFurnaceFuel = document.getElementById('furnace-fuel');
+    this.elFurnaceOutput = document.getElementById('furnace-output');
+    this.elFurnaceFlameFill = document.getElementById('furnace-flame-fill');
+    this.elFurnaceProgressFill = document.getElementById('furnace-progress-fill');
+    this.elFurnaceStatus = document.getElementById('furnace-status-text');
     this.elCraftGrid = document.getElementById('craft-grid');
     this.elCraftOutput = document.getElementById('craft-output');
     this.elRecipeBook = document.getElementById('recipe-book');
@@ -352,12 +362,42 @@ export class HUD {
 
     const target = getAt();
 
-    // Shift-click quick move between hotbar & backpack (or return from craft grid)
+    // Shift-click quick move between hotbar & backpack (or into active furnace / return from craft grid)
     if (isShift && !this.cursorStack && target) {
       if (container === 'craft') {
         const rem = this.inventory.addItem(target.id, target.count, target.durability ?? null);
         setAt(rem > 0 ? { ...target, count: rem } : null);
-      } else if (container === 'inv') {
+      } else if (container === 'inv' && this.activeFurnace) {
+        const f = this.activeFurnace;
+        const maxStack = getItemDef(target.id)?.maxStack || 64;
+        const tryInsertInto = (field) => {
+          const cur = f[field];
+          if (!cur) {
+            f[field] = createStack(target.id, target.count, target.durability ?? null);
+            return 0;
+          }
+          if (cur.id === target.id && !isTool(target.id) && cur.count < maxStack) {
+            const add = Math.min(target.count, maxStack - cur.count);
+            cur.count += add;
+            return target.count - add;
+          }
+          return target.count;
+        };
+        let rem = target.count;
+        if (getSmeltResult(target.id)) {
+          rem = tryInsertInto('input');
+        } else if (getFuelBurnTime(target.id) > 0) {
+          rem = tryInsertInto('fuel');
+        }
+        if (rem !== target.count) {
+          setAt(rem > 0 ? { ...target, count: rem } : null);
+          this.callbacks.onFurnaceChanged?.();
+          this.renderSurvivalInventory();
+          this.renderCursorItem();
+          return;
+        }
+      }
+      if (container === 'inv') {
         const start = idx < HOTBAR_SIZE ? HOTBAR_SIZE : 0;
         const end = idx < HOTBAR_SIZE ? INVENTORY_SIZE : HOTBAR_SIZE;
         let rem = target.count;
@@ -524,54 +564,165 @@ export class HUD {
     this.callbacks.onSlotChange?.(this.getSelectedBlock());
   }
 
-  renderSurvivalInventory() {
-    const size = this.craftingGridSize;
-    this.elCraftGridLabel.textContent = size === 3 ? '工作台合成 (3×3)' : '隨身合成 (2×2)';
-    this.elCraftGrid.className = `craft-grid grid-${size}`;
-    this.elCraftGrid.innerHTML = '';
+  handleFurnaceSlotClick(field, e) {
+    e.preventDefault();
+    this.positionCursorItem(e);
+    const f = this.activeFurnace;
+    if (!f) return;
 
-    for (let i = 0; i < size * size; i++) {
-      const s = this.craftGrid[i];
-      const cell = document.createElement('div');
-      cell.className = 'inv-slot';
-      cell.title = s ? (getItemDef(s.id)?.name || '') : '合成格';
-      cell.innerHTML = this.formatSlotInnerHTML(s);
-      cell.addEventListener('mousedown', (e) => this.handleSlotClick('craft', i, e));
-      this.elCraftGrid.appendChild(cell);
+    const isRight = e.button === 2 || this.splitMode;
+    const isShift = e.shiftKey;
+    const target = f[field];
+
+    if (field === 'output') {
+      if (!target) return;
+      if (isShift) {
+        const rem = this.inventory.addItem(target.id, target.count);
+        f.output = rem > 0 ? { ...target, count: rem } : null;
+        if (rem < target.count) this.callbacks.onCraftSound?.();
+      } else if (!this.cursorStack) {
+        this.cursorStack = target;
+        f.output = null;
+        this.callbacks.onCraftSound?.();
+      } else if (this.cursorStack.id === target.id && !isTool(target.id)) {
+        const maxStack = getItemDef(target.id)?.maxStack || 64;
+        const add = Math.min(target.count, maxStack - this.cursorStack.count);
+        if (add > 0) {
+          this.cursorStack.count += add;
+          target.count -= add;
+          if (target.count <= 0) f.output = null;
+          this.callbacks.onCraftSound?.();
+        }
+      }
+      this.callbacks.onFurnaceChanged?.();
+      this.renderSurvivalInventory();
+      this.renderCursorItem();
+      return;
     }
 
-    // Craft output preview
-    const matched = matchCraftingGrid(this.craftGrid.slice(0, size * size), size);
-    const outStack = matched ? createStack(matched.output.id, matched.output.count) : null;
-    this.elCraftOutput.innerHTML = this.formatSlotInnerHTML(outStack);
-    this.elCraftOutput.title = matched ? `點擊合成：${matched.name} ×${matched.output.count}` : '合成結果';
+    // Input or Fuel slot
+    if (isShift && !this.cursorStack && target) {
+      const rem = this.inventory.addItem(target.id, target.count, target.durability ?? null);
+      f[field] = rem > 0 ? { ...target, count: rem } : null;
+    } else if (!this.cursorStack) {
+      if (!target) return;
+      if (isRight && target.count > 1) {
+        const half = Math.ceil(target.count / 2);
+        this.cursorStack = { ...target, count: half };
+        f[field] = { ...target, count: target.count - half };
+      } else {
+        this.cursorStack = target;
+        f[field] = null;
+      }
+    } else {
+      const maxStack = getItemDef(this.cursorStack.id)?.maxStack || 64;
+      if (!target) {
+        if (isRight && this.cursorStack.count > 1) {
+          f[field] = { ...this.cursorStack, count: 1 };
+          this.cursorStack.count -= 1;
+        } else {
+          f[field] = this.cursorStack;
+          this.cursorStack = null;
+        }
+      } else if (target.id === this.cursorStack.id && !isTool(target.id) && target.count < maxStack) {
+        const add = isRight ? 1 : Math.min(this.cursorStack.count, maxStack - target.count);
+        f[field] = { ...target, count: target.count + add };
+        this.cursorStack.count -= add;
+        if (this.cursorStack.count <= 0) this.cursorStack = null;
+      } else {
+        const tmp = target;
+        f[field] = this.cursorStack;
+        this.cursorStack = tmp;
+      }
+    }
+    this.callbacks.onFurnaceChanged?.();
+    this.renderSurvivalInventory();
+    this.renderCursorItem();
+  }
 
-    // Quick Recipe Book (craftable recipes sorted first!)
-    const recipes = getAvailableRecipes(size).map((r) => ({
-      recipe: r,
-      req: getRecipeRequirements(r),
-      ok: this.inventory.hasItems(getRecipeRequirements(r)),
-    }));
-    recipes.sort((a, b) => Number(b.ok) - Number(a.ok));
+  updateFurnaceBars() {
+    if (!this.inventoryOpen || !this.activeFurnace) return;
+    const f = this.activeFurnace;
+    const burnRatio = f.burnTotal > 0 ? Math.max(0, Math.min(1, f.burnTime / f.burnTotal)) : 0;
+    const cookRatio = f.cookTotal > 0 ? Math.max(0, Math.min(1, f.cookTime / f.cookTotal)) : 0;
+    if (this.elFurnaceFlameFill) this.elFurnaceFlameFill.style.height = `${(burnRatio * 100).toFixed(0)}%`;
+    if (this.elFurnaceProgressFill) this.elFurnaceProgressFill.style.width = `${(cookRatio * 100).toFixed(0)}%`;
+    if (this.elFurnaceStatus) {
+      if (f.burnTime > 0 && f.cookTime > 0) this.elFurnaceStatus.textContent = `冶煉中 ${(cookRatio * 100).toFixed(0)}%`;
+      else if (f.burnTime > 0) this.elFurnaceStatus.textContent = '燃燒中';
+      else this.elFurnaceStatus.textContent = '待機中';
+    }
+  }
 
-    this.elRecipeBook.innerHTML = '';
-    for (const { recipe, req, ok } of recipes) {
-      const reqText = Object.entries(req)
-        .map(([id, cnt]) => `${getItemDef(Number(id))?.name || ''}×${cnt}`)
-        .join(' + ');
-      const btn = document.createElement('button');
-      btn.type = 'button';
-      btn.className = 'recipe-chip' + (ok ? ' craftable' : '');
-      btn.title = `${recipe.name} ×${recipe.output.count}（需要：${reqText}）`;
-      btn.innerHTML = `
-        <img src="${this.icons.get(recipe.output.id) || ''}" alt="" />
-        <div class="recipe-chip-info">
-          <span class="recipe-chip-name">${recipe.name}${recipe.output.count > 1 ? ` ×${recipe.output.count}` : ''}</span>
-          <span class="recipe-chip-req">${reqText}</span>
-        </div>
-      `;
-      btn.addEventListener('click', () => this.handleQuickRecipeClick(recipe));
-      this.elRecipeBook.appendChild(btn);
+  renderSurvivalInventory() {
+    const isFurnace = !!this.activeFurnace;
+    this.elCraftTopArea?.classList.toggle('hidden', isFurnace);
+    this.elFurnaceTopArea?.classList.toggle('hidden', !isFurnace);
+
+    if (isFurnace) {
+      const f = this.activeFurnace;
+      if (this.elFurnaceInput) {
+        this.elFurnaceInput.innerHTML = this.formatSlotInnerHTML(f.input);
+        this.elFurnaceInput.title = f.input ? (getItemDef(f.input.id)?.name || '') : '原料格';
+      }
+      if (this.elFurnaceFuel) {
+        this.elFurnaceFuel.innerHTML = this.formatSlotInnerHTML(f.fuel);
+        this.elFurnaceFuel.title = f.fuel ? (getItemDef(f.fuel.id)?.name || '') : '燃料格';
+      }
+      if (this.elFurnaceOutput) {
+        this.elFurnaceOutput.innerHTML = this.formatSlotInnerHTML(f.output);
+        this.elFurnaceOutput.title = f.output ? `取出：${getItemDef(f.output.id)?.name || ''}` : '成品格';
+      }
+      this.updateFurnaceBars();
+    } else {
+      const size = this.craftingGridSize;
+      this.elCraftGridLabel.textContent = size === 3 ? '工作台合成 (3×3)' : '隨身合成 (2×2)';
+      this.elCraftGrid.className = `craft-grid grid-${size}`;
+      this.elCraftGrid.innerHTML = '';
+
+      for (let i = 0; i < size * size; i++) {
+        const s = this.craftGrid[i];
+        const cell = document.createElement('div');
+        cell.className = 'inv-slot';
+        cell.title = s ? (getItemDef(s.id)?.name || '') : '合成格';
+        cell.innerHTML = this.formatSlotInnerHTML(s);
+        cell.addEventListener('mousedown', (e) => this.handleSlotClick('craft', i, e));
+        this.elCraftGrid.appendChild(cell);
+      }
+
+      // Craft output preview
+      const matched = matchCraftingGrid(this.craftGrid.slice(0, size * size), size);
+      const outStack = matched ? createStack(matched.output.id, matched.output.count) : null;
+      this.elCraftOutput.innerHTML = this.formatSlotInnerHTML(outStack);
+      this.elCraftOutput.title = matched ? `點擊合成：${matched.name} ×${matched.output.count}` : '合成結果';
+
+      // Quick Recipe Book (craftable recipes sorted first!)
+      const recipes = getAvailableRecipes(size).map((r) => ({
+        recipe: r,
+        req: getRecipeRequirements(r),
+        ok: this.inventory.hasItems(getRecipeRequirements(r)),
+      }));
+      recipes.sort((a, b) => Number(b.ok) - Number(a.ok));
+
+      this.elRecipeBook.innerHTML = '';
+      for (const { recipe, req, ok } of recipes) {
+        const reqText = Object.entries(req)
+          .map(([id, cnt]) => `${getItemDef(Number(id))?.name || ''}×${cnt}`)
+          .join(' + ');
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'recipe-chip' + (ok ? ' craftable' : '');
+        btn.title = `${recipe.name} ×${recipe.output.count}（需要：${reqText}）`;
+        btn.innerHTML = `
+          <img src="${this.icons.get(recipe.output.id) || ''}" alt="" />
+          <div class="recipe-chip-info">
+            <span class="recipe-chip-name">${recipe.name}${recipe.output.count > 1 ? ` ×${recipe.output.count}` : ''}</span>
+            <span class="recipe-chip-req">${reqText}</span>
+          </div>
+        `;
+        btn.addEventListener('click', () => this.handleQuickRecipeClick(recipe));
+        this.elRecipeBook.appendChild(btn);
+      }
     }
 
     // Backpack (slots 9..35)
@@ -632,6 +783,9 @@ export class HUD {
     });
 
     this.elCraftOutput?.addEventListener('mousedown', (e) => this.handleCraftOutputClick(e));
+    this.elFurnaceInput?.addEventListener('mousedown', (e) => this.handleFurnaceSlotClick('input', e));
+    this.elFurnaceFuel?.addEventListener('mousedown', (e) => this.handleFurnaceSlotClick('fuel', e));
+    this.elFurnaceOutput?.addEventListener('mousedown', (e) => this.handleFurnaceSlotClick('output', e));
 
     this.elTabSurvival?.addEventListener('click', () => this.setInvTab('survival'));
     this.elTabCreative?.addEventListener('click', () => this.setInvTab('creative'));
@@ -725,15 +879,17 @@ export class HUD {
     }
   }
 
-  setInventoryOpen(open, gridSize = 2) {
+  setInventoryOpen(open, gridSize = 2, furnaceObj = null) {
     if (!open && this.inventoryOpen) {
       this.returnCraftItemsToInventory();
+      this.activeFurnace = null;
     }
     this.inventoryOpen = open;
     this.elInvModal.classList.toggle('hidden', !open);
     if (open) {
+      this.activeFurnace = furnaceObj || null;
       this.craftingGridSize = gridSize;
-      if (gridSize === 3 || this.gameMode === 'survival') {
+      if (this.activeFurnace || gridSize === 3 || this.gameMode === 'survival') {
         this.setInvTab('survival');
       } else {
         this.renderSurvivalInventory();

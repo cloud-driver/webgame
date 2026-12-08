@@ -718,19 +718,22 @@ export class WebGPURenderer {
       this.triangleCount += this.entityVertexCount / 3;
     }
 
-    // Dedicated Water pass (sorted back-to-front with depthWriteEnabled: false so waterfalls & underwater glass stay visible!)
+    // Dedicated Water pass (sorted back-to-front using precomputed _camDist2 -> zero redundant math in comparator!)
     if (waterChunks.length > 0) {
       const camCx = state.cameraPos[0] / 16;
       const camCz = state.cameraPos[2] / 16;
-      waterChunks.sort((a, b) => {
-        const da = (a.cx + 0.5 - camCx) ** 2 + (a.cz + 0.5 - camCz) ** 2;
-        const db = (b.cx + 0.5 - camCx) ** 2 + (b.cz + 0.5 - camCz) ** 2;
-        return db - da; // Back-to-front!
-      });
+      for (let i = 0; i < waterChunks.length; i++) {
+        const ch = waterChunks[i];
+        const dx = ch.cx + 0.5 - camCx;
+        const dz = ch.cz + 0.5 - camCz;
+        ch._camDist2 = dx * dx + dz * dz;
+      }
+      waterChunks.sort((a, b) => b._camDist2 - a._camDist2);
 
       pass.setPipeline(this.waterPipeline);
       pass.setBindGroup(0, this.voxelBindGroup);
-      for (const chunk of waterChunks) {
+      for (let i = 0; i < waterChunks.length; i++) {
+        const chunk = waterChunks[i];
         pass.setVertexBuffer(0, chunk.gpuWater.buffer);
         pass.draw(chunk.gpuWater.vertexCount);
         this.drawCalls++;
@@ -742,15 +745,18 @@ export class WebGPURenderer {
     if (transChunks.length > 0) {
       const camCx = state.cameraPos[0] / 16;
       const camCz = state.cameraPos[2] / 16;
-      transChunks.sort((a, b) => {
-        const da = (a.cx + 0.5 - camCx) ** 2 + (a.cz + 0.5 - camCz) ** 2;
-        const db = (b.cx + 0.5 - camCx) ** 2 + (b.cz + 0.5 - camCz) ** 2;
-        return db - da;
-      });
+      for (let i = 0; i < transChunks.length; i++) {
+        const ch = transChunks[i];
+        const dx = ch.cx + 0.5 - camCx;
+        const dz = ch.cz + 0.5 - camCz;
+        ch._camDist2 = dx * dx + dz * dz;
+      }
+      transChunks.sort((a, b) => b._camDist2 - a._camDist2);
 
       pass.setPipeline(this.transparentPipeline);
       pass.setBindGroup(0, this.voxelBindGroup);
-      for (const chunk of transChunks) {
+      for (let i = 0; i < transChunks.length; i++) {
+        const chunk = transChunks[i];
         pass.setVertexBuffer(0, chunk.gpuTransparent.buffer);
         pass.draw(chunk.gpuTransparent.vertexCount);
         this.drawCalls++;

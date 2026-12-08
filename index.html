@@ -94,9 +94,9 @@
         <button id="btn-close-inv" class="btn-icon" title="關閉 (E / ESC)">✕</button>
       </div>
 
-      <!-- Survival Inventory + Crafting -->
+      <!-- Survival Inventory + Crafting / Furnace -->
       <div id="survival-inv-view">
-        <div class="craft-top-area">
+        <div id="craft-top-area" class="craft-top-area">
           <div class="craft-station">
             <div class="craft-section-label" id="craft-grid-label">合成 (2×2)</div>
             <div class="craft-row">
@@ -108,6 +108,40 @@
           <div class="recipe-book-wrap">
             <div class="craft-section-label">快捷合成配方（點擊直接合成）</div>
             <div id="recipe-book" class="recipe-book"></div>
+          </div>
+        </div>
+
+        <div id="furnace-top-area" class="furnace-top-area hidden">
+          <div class="furnace-station">
+            <div class="furnace-col">
+              <div class="craft-section-label">原料</div>
+              <div id="furnace-input" class="inv-slot" title="放入礦石、沙子、鵝卵石或生肉"></div>
+              <div class="furnace-flame-wrap" title="燃料燃燒進度">
+                <div class="furnace-flame-bg">🔥</div>
+                <div id="furnace-flame-fill" class="furnace-flame-fill">🔥</div>
+              </div>
+              <div id="furnace-fuel" class="inv-slot" title="放入煤炭、原木、木材或木棒"></div>
+              <div class="craft-section-label">燃料</div>
+            </div>
+            <div class="furnace-progress-wrap">
+              <div class="furnace-progress-bar"><div id="furnace-progress-fill" class="furnace-progress-fill"></div></div>
+              <span id="furnace-status-text" class="furnace-status">待機中</span>
+            </div>
+            <div class="furnace-col">
+              <div class="craft-section-label">成品</div>
+              <div id="furnace-output" class="inv-slot craft-output-slot" title="取出冶煉成品"></div>
+            </div>
+          </div>
+          <div class="furnace-guide">
+            <div class="craft-section-label">熔爐冶煉（支援背景持續燃燒 · Shift+點擊快速裝填）</div>
+            <div class="furnace-tips">
+              <span>⛏️ 鐵礦 → 鐵錠</span>
+              <span>🪨 鵝卵石 → 石頭</span>
+              <span>🏖️ 沙子 → 玻璃</span>
+              <span>🧱 泥土 → 紅磚</span>
+              <span>🥩 生肉 → 烤肉</span>
+              <span>🪵 原木 → 煤炭</span>
+            </div>
           </div>
         </div>
 

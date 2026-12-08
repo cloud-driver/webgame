@@ -1,7 +1,13 @@
 // Voxel world manager, procedural terrain + tree generator, and localStorage persistence
 import { Noise, hash2D } from '../math/noise.js';
-import { BLOCK, isBlockSolid } from './blocks.js';
-import { stampStructuresInChunk, getVillageInRegion, isInsideAnyVillage, getNearbyLandmarks } from './structures.js';
+import { BLOCK, isBlockSolid, hasBlockGravity } from './blocks.js';
+import {
+  stampStructuresInChunk,
+  getVillageInRegion,
+  isInsideAnyVillage,
+  getNearbyLandmarks,
+  VILLAGE_GRID,
+} from './structures.js';
 
 export const CHUNK_SIZE = 16;
 export const CHUNK_HEIGHT = 64;
@@ -35,6 +41,7 @@ export class Chunk {
     this.key = World.chunkKey(cx, cz);
     this.blocks = new Uint8Array(CHUNK_SIZE * CHUNK_HEIGHT * CHUNK_SIZE);
     this.waterLevel = new Uint8Array(CHUNK_SIZE * CHUNK_HEIGHT * CHUNK_SIZE); // 0=none, 1..7=flowing, 8=source
+    this.power = new Uint8Array(CHUNK_SIZE * CHUNK_HEIGHT * CHUNK_SIZE);      // 0..15 redstone signal strength
     this.topBlock = new Uint8Array(CHUNK_SIZE * CHUNK_SIZE);
     this.topY = new Uint8Array(CHUNK_SIZE * CHUNK_SIZE);
     this.maxY = 0;
@@ -53,6 +60,7 @@ export class Chunk {
     if (y < 0 || y >= CHUNK_HEIGHT) return;
     const idx = (y * CHUNK_SIZE + lz) * CHUNK_SIZE + lx;
     this.blocks[idx] = id;
+    this.power[idx] = 0;
     if (id === BLOCK.WATER) {
       this.waterLevel[idx] = waterLvl >= 0 ? waterLvl : 8;
     } else {
@@ -124,6 +132,9 @@ export class World {
     this._caveCache = new Map();
     this.lightBlocks = new Map();  // "x,y,z" -> { x, y, z, id } for O(lights) dynamic lighting & torch embers
     this.waterQueue = new Map();   // "x,y,z" -> [x, y, z] cellular automata queue for flowing water
+    this.gravityQueue = new Map(); // "x,y,z" -> [x, y, z] falling sand physics trigger queue
+    this.redstoneSeeds = new Map(); // "x,y,z" -> [x, y, z] local redstone recalculation seeds
+    this.activePlates = new Map();  // "x,y,z" -> { x, y, z, holdTimer }
     this.waterTimer = 0;
     this._saveTimer = null;
     this._editsDirty = false;
@@ -147,6 +158,16 @@ export class World {
     this._editsDirty = true;
   }
 
+  static isLightSourceBlock(id) {
+    return (
+      id === BLOCK.TORCH ||
+      id === BLOCK.GLOWSTONE ||
+      id === BLOCK.FURNACE_LIT ||
+      id === BLOCK.REDSTONE_TORCH ||
+      id === BLOCK.REDSTONE_LAMP_ON
+    );
+  }
+
   // Zero-allocation integer chunk key (supports ±32767 chunks = ±524,272 blocks)
   static chunkKey(cx, cz) {
     return ((cx & 0xFFFF) << 16) | (cz & 0xFFFF);
@@ -168,7 +189,7 @@ export class World {
         const wx = Number(sx), wy = Number(sy), wz = Number(sz);
         if (!Number.isFinite(wx) || !Number.isFinite(wy) || !Number.isFinite(wz)) continue;
         this._recordEdit(wx, wy, wz, id, k);
-        if (id === BLOCK.TORCH || id === BLOCK.GLOWSTONE) {
+        if (World.isLightSourceBlock(id)) {
           this.lightBlocks.set(k, { x: wx, y: wy, z: wz, id });
         }
       }
@@ -205,6 +226,9 @@ export class World {
     this.editsByChunk.clear();
     this.lightBlocks.clear();
     this.waterQueue.clear();
+    this.gravityQueue.clear();
+    this.redstoneSeeds.clear();
+    this.activePlates.clear();
     this._editsDirty = false;
     try {
       localStorage.removeItem(this.storageKey);
@@ -231,6 +255,9 @@ export class World {
     this.chunks.clear();
     this.chunkList.length = 0;
     this.waterQueue.clear();
+    this.gravityQueue.clear();
+    this.redstoneSeeds.clear();
+    this.activePlates.clear();
     this._streamComplete = false;
     this.chunkVersion++;
     return oldChunks;
@@ -258,7 +285,7 @@ export class World {
     if (h <= SEA_LEVEL + 2 || h >= 35) return null;
     const temp = this.biomeNoise.fbm2D(tx * 0.007 + 400, tz * 0.007 - 300, 2);
     if (temp > 0.24) return null; // Desert biome has cacti instead of trees
-    if (isInsideAnyVillage(this, tx, tz, SEA_LEVEL, 28)) return null; // Wide tree-free clearing around villages!
+    if (isInsideAnyVillage(this, tx, tz, SEA_LEVEL, 38)) return null; // Wide tree-free clearing around expanded villages!
     // Avoid spawning trees right over open-air cave entrances
     const crx = Math.floor(tx / 64), crz = Math.floor(tz / 64);
     const nearCave = this.getCaveEntranceInRegion(crx, crz);
@@ -305,11 +332,13 @@ export class World {
               else if (h >= 38) b = BLOCK.STONE;
               else b = BLOCK.DIRT;
             } else {
-              // Stone + ore veins (Coal, Iron, Diamond)
+              // Stone + ore veins (Coal, Iron, Redstone, Diamond)
               b = BLOCK.STONE;
               const oreVal = this.noise.noise3D(wx * 0.14, y * 0.14, wz * 0.14);
               if (y < 12 && oreVal > 0.56) {
                 b = BLOCK.DIAMOND_ORE;
+              } else if (y < 14 && oreVal < -0.54) {
+                b = BLOCK.REDSTONE_ORE;
               } else if (y < 22 && oreVal > 0.40 && oreVal <= 0.48) {
                 b = BLOCK.IRON_ORE;
               } else if (y < 28 && oreVal < -0.50) {
@@ -336,7 +365,7 @@ export class World {
             } else if (fRoll < 0.126) {
               chunk.setLocal(lx, h + 1, lz, BLOCK.FLOWER_YELLOW);
             }
-          } else if (topB === BLOCK.SAND && isDesert && fRoll < 0.012 && !isInsideAnyVillage(this, wx, wz, SEA_LEVEL, 28)) {
+          } else if (topB === BLOCK.SAND && isDesert && fRoll < 0.012 && !isInsideAnyVillage(this, wx, wz, SEA_LEVEL, 38)) {
             const cHeight = 2 + Math.floor(hash2D(wx, wz, this.seed + 881) * 2);
             for (let cy = 1; cy <= cHeight && h + cy < CHUNK_HEIGHT; cy++) {
               chunk.setLocal(lx, h + cy, lz, BLOCK.CACTUS);
@@ -404,8 +433,8 @@ export class World {
         const lx = e.wx - baseX;
         const lz = e.wz - baseZ;
         chunk.setLocal(lx, e.wy, lz, e.id);
-        // Sync lightBlocks when saved edits remove or add village torches/glowstone
-        if (e.id === BLOCK.TORCH || e.id === BLOCK.GLOWSTONE) {
+        // Sync lightBlocks when saved edits remove or add emissive light blocks
+        if (World.isLightSourceBlock(e.id)) {
           this.lightBlocks.set(editKey, { x: e.wx, y: e.wy, z: e.wz, id: e.id });
         } else {
           this.lightBlocks.delete(editKey);
@@ -413,6 +442,9 @@ export class World {
         // Re-wake saved water sources or channels so waterfalls resume flowing after reload!
         if (e.id === BLOCK.WATER || e.id === BLOCK.AIR) {
           this.scheduleWaterAround(e.wx, e.wy, e.wz);
+        }
+        if (World.isRedstoneComponent(e.id)) {
+          this.scheduleRedstoneAt(e.wx, e.wy, e.wz);
         }
       }
     }
@@ -482,8 +514,420 @@ export class World {
       id === BLOCK.TALL_GRASS ||
       id === BLOCK.FLOWER_RED ||
       id === BLOCK.FLOWER_YELLOW ||
-      id === BLOCK.TORCH
+      id === BLOCK.TORCH ||
+      id === BLOCK.REDSTONE_WIRE ||
+      id === BLOCK.REDSTONE_TORCH ||
+      id === BLOCK.REDSTONE_TORCH_OFF
     );
+  }
+
+  static isRedstoneComponent(id) {
+    return (
+      id === BLOCK.REDSTONE_WIRE ||
+      id === BLOCK.REDSTONE_TORCH ||
+      id === BLOCK.REDSTONE_TORCH_OFF ||
+      id === BLOCK.LEVER_OFF ||
+      id === BLOCK.LEVER_ON ||
+      id === BLOCK.REDSTONE_LAMP_OFF ||
+      id === BLOCK.REDSTONE_LAMP_ON ||
+      id === BLOCK.PRESSURE_PLATE ||
+      id === BLOCK.WOOD_DOOR_CLOSED ||
+      id === BLOCK.WOOD_DOOR_OPEN ||
+      id === BLOCK.WOOD_DOOR_TOP_CLOSED ||
+      id === BLOCK.WOOD_DOOR_TOP_OPEN ||
+      id === BLOCK.TNT
+    );
+  }
+
+  getRedstonePower(wx, wy, wz) {
+    if (wy < 0 || wy >= CHUNK_HEIGHT) return 0;
+    const x = Math.floor(wx), y = Math.floor(wy), z = Math.floor(wz);
+    const chunk = this.chunks.get(((x >> 4) & 0xFFFF) << 16 | ((z >> 4) & 0xFFFF));
+    if (!chunk) return 0;
+    return chunk.power[(y * CHUNK_SIZE + (z & 15)) * CHUNK_SIZE + (x & 15)];
+  }
+
+  setRedstonePower(x, y, z, val) {
+    if (y < 0 || y >= CHUNK_HEIGHT) return false;
+    const cx = x >> 4, cz = z >> 4;
+    const chunk = this.chunks.get(((cx & 0xFFFF) << 16) | (cz & 0xFFFF));
+    if (!chunk) return false;
+    const lx = x & 15, lz = z & 15;
+    const idx = (y * CHUNK_SIZE + lz) * CHUNK_SIZE + lx;
+    if (chunk.power[idx] === val) return false;
+    chunk.power[idx] = val;
+    chunk.dirty = true;
+    if (lx === 0) this.markChunkDirty(cx - 1, cz);
+    if (lx === CHUNK_SIZE - 1) this.markChunkDirty(cx + 1, cz);
+    if (lz === 0) this.markChunkDirty(cx, cz - 1);
+    if (lz === CHUNK_SIZE - 1) this.markChunkDirty(cx, cz + 1);
+    return true;
+  }
+
+  scheduleGravityColumn(x, y, z) {
+    for (let cy = Math.max(1, y); cy < CHUNK_HEIGHT; cy++) {
+      const b = this.getBlock(x, cy, z);
+      if (!hasBlockGravity(b)) {
+        if (cy > y) break;
+        continue;
+      }
+      const below = this.getBlock(x, cy - 1, z);
+      if (!isBlockSolid(below) && below !== BLOCK.BED && below !== BLOCK.WOOD_DOOR_CLOSED) {
+        this.gravityQueue.set(`${x},${cy},${z}`, [x, cy, z]);
+      }
+    }
+  }
+
+  popReadyFallingBlocks(maxPerTick = 8) {
+    if (this.gravityQueue.size === 0) return null;
+    const out = [];
+    for (const [k, pos] of this.gravityQueue) {
+      this.gravityQueue.delete(k);
+      const [x, y, z] = pos;
+      const b = this.getBlock(x, y, z);
+      if (!hasBlockGravity(b)) continue;
+      const below = this.getBlock(x, y - 1, z);
+      if (!isBlockSolid(below) && below !== BLOCK.BED && below !== BLOCK.WOOD_DOOR_CLOSED) {
+        this.setBlock(x, y, z, BLOCK.AIR, true);
+        out.push({ x, y, z, blockId: b });
+        // Chain-wake the sand block directly above!
+        if (y + 1 < CHUNK_HEIGHT && hasBlockGravity(this.getBlock(x, y + 1, z))) {
+          this.gravityQueue.set(`${x},${y + 1},${z}`, [x, y + 1, z]);
+        }
+        if (out.length >= maxPerTick) break;
+      }
+    }
+    return out.length > 0 ? out : null;
+  }
+
+  scheduleRedstoneAt(x, y, z) {
+    this.redstoneSeeds.set(`${x},${y},${z}`, [x, y, z]);
+  }
+
+  setPressurePlateState(x, y, z, pressed) {
+    const key = `${x},${y},${z}`;
+    const existing = this.activePlates.get(key);
+    if (pressed) {
+      if (!existing) {
+        this.activePlates.set(key, { x, y, z, holdTimer: 0.35 });
+        this.setRedstonePower(x, y, z, 15);
+        this.scheduleRedstoneAt(x, y, z);
+        return true; // Just pressed!
+      }
+      existing.holdTimer = 0.35;
+    }
+    return false;
+  }
+
+  updatePressurePlates(dt, player, mobs) {
+    let anyChanged = false;
+    // Check player & mobs standing on pressure plates
+    const checkFoot = (fx, fy, fz) => {
+      const bx = Math.floor(fx), by = Math.floor(fy + 0.05), bz = Math.floor(fz);
+      if (this.getBlock(bx, by, bz) === BLOCK.PRESSURE_PLATE) {
+        if (this.setPressurePlateState(bx, by, bz, true)) anyChanged = true;
+      }
+    };
+    if (player && !player.dead && !player.flying) {
+      checkFoot(player.pos[0], player.pos[1], player.pos[2]);
+    }
+    if (mobs) {
+      for (let i = 0; i < mobs.length; i++) {
+        checkFoot(mobs[i].x, mobs[i].y, mobs[i].z);
+      }
+    }
+
+    // Release plates after hold timer expires
+    for (const [k, p] of this.activePlates) {
+      if (this.getBlock(p.x, p.y, p.z) !== BLOCK.PRESSURE_PLATE) {
+        this.activePlates.delete(k);
+        continue;
+      }
+      p.holdTimer -= dt;
+      if (p.holdTimer <= 0) {
+        this.activePlates.delete(k);
+        this.setRedstonePower(p.x, p.y, p.z, 0);
+        this.scheduleRedstoneAt(p.x, p.y, p.z);
+        anyChanged = true;
+      }
+    }
+    return anyChanged;
+  }
+
+  /**
+   * Local O(network) Redstone Circuit Engine (signal strength 0..15):
+   * - Supports Redstone Dust Wire (15-block decay + 1-block step-up/down), Lever, Pressure Plate,
+   *   Redstone Torch (with NOT-gate inverter logic!), Redstone Lamp, Oak Door, and TNT ignition!
+   * Returns { triggeredTNTs: [x,y,z][], doorToggled: boolean }
+   */
+  updateRedstoneCircuit() {
+    if (this.redstoneSeeds.size === 0) return null;
+    const seeds = [...this.redstoneSeeds.values()];
+    this.redstoneSeeds.clear();
+
+    // 1. Collect local bounding network around dirty seeds (bounded to ±18 blocks)
+    const dirs6 = [[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]];
+    const dirs4 = [[1, 0], [-1, 0], [0, 1], [0, -1]];
+    const wires = new Map();
+    const torches = new Map();
+    const lamps = new Map();
+    const doors = new Map();
+    const tnts = new Map();
+    const visited = new Set();
+    const bfsQueue = [];
+
+    for (const [sx, sy, sz] of seeds) {
+      for (let dy = -2; dy <= 2; dy++) {
+        for (let dz = -2; dz <= 2; dz++) {
+          for (let dx = -2; dx <= 2; dx++) {
+            const x = sx + dx, y = sy + dy, z = sz + dz;
+            if (y < 1 || y >= CHUNK_HEIGHT - 1) continue;
+            const k = `${x},${y},${z}`;
+            if (visited.has(k)) continue;
+            const b = this.getBlock(x, y, z);
+            if (World.isRedstoneComponent(b)) {
+              visited.add(k);
+              bfsQueue.push([x, y, z, 0]);
+            }
+          }
+        }
+      }
+    }
+
+    let qHead = 0;
+    while (qHead < bfsQueue.length) {
+      const [x, y, z, depth] = bfsQueue[qHead++];
+      const b = this.getBlock(x, y, z);
+      const k = `${x},${y},${z}`;
+      if (b === BLOCK.REDSTONE_WIRE) wires.set(k, [x, y, z]);
+      else if (b === BLOCK.REDSTONE_TORCH || b === BLOCK.REDSTONE_TORCH_OFF) torches.set(k, [x, y, z]);
+      else if (b === BLOCK.REDSTONE_LAMP_OFF || b === BLOCK.REDSTONE_LAMP_ON) lamps.set(k, [x, y, z]);
+      else if (b === BLOCK.WOOD_DOOR_CLOSED || b === BLOCK.WOOD_DOOR_OPEN || b === BLOCK.WOOD_DOOR_TOP_CLOSED || b === BLOCK.WOOD_DOOR_TOP_OPEN) {
+        // Normalize 2-tall door tracking to its bottom block so both halves always toggle together!
+        const isTop = b === BLOCK.WOOD_DOOR_TOP_CLOSED || b === BLOCK.WOOD_DOOR_TOP_OPEN;
+        const baseY = isTop ? (y - 1) : y;
+        doors.set(`${x},${baseY},${z}`, [x, baseY, z]);
+      }
+      else if (b === BLOCK.TNT) tnts.set(k, [x, y, z]);
+
+      if (depth >= 18) continue;
+      // Traverse 6 neighbors + diagonal wire step-up/down + through 1 solid block
+      for (let d = 0; d < 6; d++) {
+        const nx = x + dirs6[d][0], ny = y + dirs6[d][1], nz = z + dirs6[d][2];
+        if (ny < 1 || ny >= CHUNK_HEIGHT - 1) continue;
+        const nk = `${nx},${ny},${nz}`;
+        if (!visited.has(nk)) {
+          const nb = this.getBlock(nx, ny, nz);
+          if (World.isRedstoneComponent(nb)) {
+            visited.add(nk);
+            bfsQueue.push([nx, ny, nz, depth + 1]);
+          } else if (isBlockSolid(nb)) {
+            // Check actuators or torches attached to this solid block
+            for (let d2 = 0; d2 < 6; d2++) {
+              const bx = nx + dirs6[d2][0], by = ny + dirs6[d2][1], bz = nz + dirs6[d2][2];
+              const bk = `${bx},${by},${bz}`;
+              if (!visited.has(bk) && World.isRedstoneComponent(this.getBlock(bx, by, bz))) {
+                visited.add(bk);
+                bfsQueue.push([bx, by, bz, depth + 1]);
+              }
+            }
+          }
+        }
+      }
+      if (b === BLOCK.REDSTONE_WIRE) {
+        for (let d = 0; d < 4; d++) {
+          for (const dy of [-1, 1]) {
+            const nx = x + dirs4[d][0], ny = y + dy, nz = z + dirs4[d][1];
+            const nk = `${nx},${ny},${nz}`;
+            if (!visited.has(nk) && this.getBlock(nx, ny, nz) === BLOCK.REDSTONE_WIRE) {
+              visited.add(nk);
+              bfsQueue.push([nx, ny, nz, depth + 1]);
+            }
+          }
+        }
+      }
+    }
+
+    const isDirectSource = (b, x, y, z) => {
+      if (b === BLOCK.LEVER_ON || b === BLOCK.REDSTONE_TORCH) return true;
+      if (b === BLOCK.PRESSURE_PLATE && this.activePlates.has(`${x},${y},${z}`)) return true;
+      return false;
+    };
+
+    // Helper: compute wire power via 2-pass relaxation (handles torch inversion cleanly)
+    const solveWires = () => {
+      const powerMap = new Map();
+      const pq = [];
+      for (const [wk, [x, y, z]] of wires) {
+        let p = 0;
+        for (let d = 0; d < 6; d++) {
+          const nx = x + dirs6[d][0], ny = y + dirs6[d][1], nz = z + dirs6[d][2];
+          const nb = this.getBlock(nx, ny, nz);
+          if (isDirectSource(nb, nx, ny, nz)) {
+            p = 15; break;
+          }
+          // Solid block strongly powered by lever/plate/torch on top or side
+          if (isBlockSolid(nb)) {
+            for (let d2 = 0; d2 < 6; d2++) {
+              const sx = nx + dirs6[d2][0], sy = ny + dirs6[d2][1], sz = nz + dirs6[d2][2];
+              if (sx === x && sy === y && sz === z) continue;
+              const sb = this.getBlock(sx, sy, sz);
+              if (sb === BLOCK.LEVER_ON || (sb === BLOCK.PRESSURE_PLATE && this.activePlates.has(`${sx},${sy},${sz}`))) {
+                p = 15; break;
+              }
+            }
+            if (p === 15) break;
+          }
+        }
+        powerMap.set(wk, p);
+        if (p > 0) pq.push([x, y, z, p]);
+      }
+
+      // Propagate wire signal (decay by 1 per block)
+      let head = 0;
+      while (head < pq.length) {
+        const [x, y, z, p] = pq[head++];
+        if (p <= 1) continue;
+        const np = p - 1;
+        for (let d = 0; d < 4; d++) {
+          const dx = dirs4[d][0], dz = dirs4[d][1];
+          for (const dy of [0, 1, -1]) {
+            const nx = x + dx, ny = y + dy, nz = z + dz;
+            const nk = `${nx},${ny},${nz}`;
+            if (!wires.has(nk)) continue;
+            // Prevent stepping up if ceiling blocks the wire
+            if (dy === 1 && isBlockSolid(this.getBlock(x, y + 1, z))) continue;
+            if (dy === -1 && isBlockSolid(this.getBlock(nx, y, nz))) continue;
+            if (np > (powerMap.get(nk) || 0)) {
+              powerMap.set(nk, np);
+              pq.push([nx, ny, nz, np]);
+            }
+          }
+        }
+      }
+      for (const [wk, [x, y, z]] of wires) {
+        this.setRedstonePower(x, y, z, powerMap.get(wk) || 0);
+      }
+      return powerMap;
+    };
+
+    let powerMap = solveWires();
+
+    // Helper: check if block (x, y, z) receives external redstone power (excluding optional self coord)
+    const isCoordPowered = (x, y, z, ignoreX = 1e9, ignoreY = 1e9, ignoreZ = 1e9) => {
+      for (let d = 0; d < 6; d++) {
+        const nx = x + dirs6[d][0], ny = y + dirs6[d][1], nz = z + dirs6[d][2];
+        if (nx === ignoreX && ny === ignoreY && nz === ignoreZ) continue;
+        const nb = this.getBlock(nx, ny, nz);
+        if (isDirectSource(nb, nx, ny, nz)) return true;
+        if (nb === BLOCK.REDSTONE_WIRE && (powerMap.get(`${nx},${ny},${nz}`) ?? this.getRedstonePower(nx, ny, nz)) > 0) {
+          return true;
+        }
+        // Check indirect power through an adjacent solid block (e.g. pressure plate / lever / wire on top of block)
+        if (isBlockSolid(nb) && nb !== BLOCK.REDSTONE_LAMP_OFF && nb !== BLOCK.REDSTONE_LAMP_ON && nb !== BLOCK.TNT) {
+          for (let d2 = 0; d2 < 6; d2++) {
+            const sx = nx + dirs6[d2][0], sy = ny + dirs6[d2][1], sz = nz + dirs6[d2][2];
+            if ((sx === x && sy === y && sz === z) || (sx === ignoreX && sy === ignoreY && sz === ignoreZ)) continue;
+            const sb = this.getBlock(sx, sy, sz);
+            if (sb === BLOCK.LEVER_ON || (sb === BLOCK.PRESSURE_PLATE && this.activePlates.has(`${sx},${sy},${sz}`))) {
+              return true;
+            }
+            if (sb === BLOCK.REDSTONE_WIRE && (powerMap.get(`${sx},${sy},${sz}`) ?? this.getRedstonePower(sx, sy, sz)) > 0) {
+              return true;
+            }
+          }
+        }
+      }
+      return false;
+    };
+
+    // 2. Evaluate Redstone Torches (NOT-gate inverter: turns OFF if supporting block below is powered!)
+    let torchFlipped = false;
+    for (const [, [x, y, z]] of torches) {
+      const supportPowered = isCoordPowered(x, y - 1, z, x, y, z);
+      const cur = this.getBlock(x, y, z);
+      const desired = supportPowered ? BLOCK.REDSTONE_TORCH_OFF : BLOCK.REDSTONE_TORCH;
+      if (cur !== desired) {
+        this._setBlockInternal(x, y, z, desired);
+        torchFlipped = true;
+      }
+    }
+    if (torchFlipped) {
+      powerMap = solveWires();
+    }
+
+    // 3. Evaluate Redstone Lamps
+    for (const [, [x, y, z]] of lamps) {
+      const powered = isCoordPowered(x, y, z);
+      const cur = this.getBlock(x, y, z);
+      const desired = powered ? BLOCK.REDSTONE_LAMP_ON : BLOCK.REDSTONE_LAMP_OFF;
+      if (cur !== desired) {
+        this._setBlockInternal(x, y, z, desired);
+      }
+    }
+
+    // 4. Evaluate 2-Tall Oak Doors (edge-triggered by redstone power on either bottom OR top half!)
+    let doorToggled = false;
+    for (const [, [x, y, z]] of doors) {
+      const powered = isCoordPowered(x, y, z) || isCoordPowered(x, y + 1, z);
+      const prevPow = this.getRedstonePower(x, y, z) > 0;
+      if (powered !== prevPow) {
+        this.setRedstonePower(x, y, z, powered ? 15 : 0);
+        const desiredBot = powered ? BLOCK.WOOD_DOOR_OPEN : BLOCK.WOOD_DOOR_CLOSED;
+        const desiredTop = powered ? BLOCK.WOOD_DOOR_TOP_OPEN : BLOCK.WOOD_DOOR_TOP_CLOSED;
+        const curBot = this.getBlock(x, y, z);
+        const curTop = this.getBlock(x, y + 1, z);
+        if (curBot === BLOCK.WOOD_DOOR_CLOSED || curBot === BLOCK.WOOD_DOOR_OPEN) {
+          if (curBot !== desiredBot) {
+            this._setBlockInternal(x, y, z, desiredBot);
+            doorToggled = true;
+          }
+        }
+        if (curTop === BLOCK.WOOD_DOOR_TOP_CLOSED || curTop === BLOCK.WOOD_DOOR_TOP_OPEN) {
+          if (curTop !== desiredTop) {
+            this._setBlockInternal(x, y + 1, z, desiredTop);
+            doorToggled = true;
+          }
+        }
+      }
+    }
+
+    // 5. Evaluate TNT Ignition!
+    const triggeredTNTs = [];
+    for (const [, [x, y, z]] of tnts) {
+      if (isCoordPowered(x, y, z)) {
+        triggeredTNTs.push([x, y, z]);
+      }
+    }
+
+    return { triggeredTNTs, doorToggled };
+  }
+
+  _setBlockInternal(x, y, z, id) {
+    const cx = x >> 4, cz = z >> 4;
+    const chunk = this.chunks.get(((cx & 0xFFFF) << 16) | (cz & 0xFFFF));
+    if (!chunk) return;
+    const lx = x & 15, lz = z & 15;
+    const idx = (y * CHUNK_SIZE + lz) * CHUNK_SIZE + lx;
+    const savedPower = chunk.power[idx];
+    chunk.blocks[idx] = id;
+    chunk.power[idx] = savedPower;
+    chunk.rebuildColumnSurface(lx, lz);
+    chunk.dirty = true;
+    this.chunkVersion++;
+    if (lx === 0) this.markChunkDirty(cx - 1, cz);
+    if (lx === CHUNK_SIZE - 1) this.markChunkDirty(cx + 1, cz);
+    if (lz === 0) this.markChunkDirty(cx, cz - 1);
+    if (lz === CHUNK_SIZE - 1) this.markChunkDirty(cx, cz + 1);
+
+    const editKey = `${x},${y},${z}`;
+    this._recordEdit(x, y, z, id, editKey);
+    if (World.isLightSourceBlock(id)) {
+      this.lightBlocks.set(editKey, { x, y, z, id });
+    } else {
+      this.lightBlocks.delete(editKey);
+    }
+    this.scheduleSaveEdits();
   }
 
   scheduleWaterCell(x, y, z) {
@@ -524,9 +968,12 @@ export class World {
     if (lz === 0) this.markChunkDirty(cx, cz - 1);
     if (lz === CHUNK_SIZE - 1) this.markChunkDirty(cx, cz + 1);
 
-    // Always remove ghost torch/glowstone light if washed away by flowing water!
-    if (prevId === BLOCK.TORCH || prevId === BLOCK.GLOWSTONE) {
+    // Always remove ghost emissive light if washed away by flowing water!
+    if (World.isLightSourceBlock(prevId)) {
       this.lightBlocks.delete(`${x},${y},${z}`);
+    }
+    if (World.isRedstoneComponent(prevId)) {
+      this.scheduleRedstoneAt(x, y, z);
     }
 
     if (persistSource) {
@@ -666,6 +1113,7 @@ export class World {
 
     const lx = x & 15;
     const lz = z & 15;
+    const prevId = chunk.getLocal(lx, y, lz);
     chunk.setLocal(lx, y, lz, id);
     chunk.rebuildColumnSurface(lx, lz);
     chunk.dirty = true;
@@ -679,13 +1127,37 @@ export class World {
 
     const editKey = `${x},${y},${z}`;
     this._recordEdit(x, y, z, id, editKey);
-    if (id === BLOCK.TORCH || id === BLOCK.GLOWSTONE) {
+    if (World.isLightSourceBlock(id)) {
       this.lightBlocks.set(editKey, { x, y, z, id });
     } else {
       this.lightBlocks.delete(editKey);
     }
     if (!deferSave) this.scheduleSaveEdits();
     this.scheduleWaterAround(x, y, z);
+
+    // Trigger falling sand gravity check on placed gravity blocks or blocks above a newly opened space
+    if (hasBlockGravity(id)) {
+      this.scheduleGravityColumn(x, y, z);
+    } else if (!isBlockSolid(id)) {
+      this.scheduleGravityColumn(x, y + 1, z);
+    }
+
+    // Trigger local redstone circuit recalculation if a redstone component or adjacent block changed
+    if (World.isRedstoneComponent(id) || World.isRedstoneComponent(prevId)) {
+      this.scheduleRedstoneAt(x, y, z);
+    } else {
+      // Quick check if any immediate 6-neighbor is a redstone component (e.g., placing/breaking block next to wire/torch)
+      if (
+        World.isRedstoneComponent(this.getBlock(x + 1, y, z)) ||
+        World.isRedstoneComponent(this.getBlock(x - 1, y, z)) ||
+        World.isRedstoneComponent(this.getBlock(x, y + 1, z)) ||
+        World.isRedstoneComponent(this.getBlock(x, y - 1, z)) ||
+        World.isRedstoneComponent(this.getBlock(x, y, z + 1)) ||
+        World.isRedstoneComponent(this.getBlock(x, y, z - 1))
+      ) {
+        this.scheduleRedstoneAt(x, y, z);
+      }
+    }
     return true;
   }
 
@@ -768,7 +1240,7 @@ export class World {
         const cx = Math.round(Math.cos(rad) * 26) + 8;
         const cz = Math.round(Math.sin(rad) * 26) + 8;
         const h = this.getTerrainHeight(cx, cz);
-        if (h > SEA_LEVEL + 2 && !isInsideAnyVillage(this, cx, cz, SEA_LEVEL, 26)) {
+        if (h > SEA_LEVEL + 2 && !isInsideAnyVillage(this, cx, cz, SEA_LEVEL, 38)) {
           mx = cx; mz = cz; break;
         }
       }
@@ -777,14 +1249,14 @@ export class World {
         return null;
       }
     } else {
-      if (hash2D(crx, crz, this.seed + 1701) > 0.65) {
+      if (hash2D(crx, crz, this.seed + 1701) > 0.35) {
         this._caveCache.set(cacheKey, null);
         return null;
       }
       mx = crx * GRID + 12 + Math.floor(hash2D(crx, crz, this.seed + 1721) * (GRID - 24));
       mz = crz * GRID + 12 + Math.floor(hash2D(crx, crz, this.seed + 1741) * (GRID - 24));
       const h = this.getTerrainHeight(mx, mz);
-      if (h <= SEA_LEVEL + 2 || isInsideAnyVillage(this, mx, mz, SEA_LEVEL, 26)) {
+      if (h <= SEA_LEVEL + 2 || isInsideAnyVillage(this, mx, mz, SEA_LEVEL, 38)) {
         this._caveCache.set(cacheKey, null);
         return null;
       }
@@ -870,12 +1342,12 @@ export class World {
   }
 
   getNearestVillage(px, pz) {
-    const rx = Math.floor(px / 128);
-    const rz = Math.floor(pz / 128);
+    const rx = Math.floor(px / VILLAGE_GRID);
+    const rz = Math.floor(pz / VILLAGE_GRID);
     let best = null;
     let bestD2 = Infinity;
-    for (let dz = -1; dz <= 1; dz++) {
-      for (let dx = -1; dx <= 1; dx++) {
+    for (let dz = -2; dz <= 2; dz++) {
+      for (let dx = -2; dx <= 2; dx++) {
         const v = getVillageInRegion(this, rx + dx, rz + dz, SEA_LEVEL);
         if (!v) continue;
         const d2 = (v.x - px) ** 2 + (v.z - pz) ** 2;
@@ -888,7 +1360,7 @@ export class World {
     return best;
   }
 
-  getNearbyLandmarks(px, pz, rangeRegions = 2) {
+  getNearbyLandmarks(px, pz, rangeRegions = 4) {
     return getNearbyLandmarks(this, px, pz, SEA_LEVEL, rangeRegions);
   }
 

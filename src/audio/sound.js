@@ -317,4 +317,21 @@ export class SoundEngine {
     osc.start(now);
     osc.stop(now + 0.095);
   }
+
+  playClick(high = true) {
+    const ctx = this.ensureContext();
+    if (!ctx) return;
+    const now = ctx.currentTime;
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = 'triangle';
+    osc.frequency.setValueAtTime(high ? 580 : 390, now);
+    osc.frequency.exponentialRampToValueAtTime(high ? 320 : 210, now + 0.045);
+    gain.gain.setValueAtTime(0.14, now);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.05);
+    osc.connect(gain);
+    gain.connect(this.masterOut || ctx.destination);
+    osc.start(now);
+    osc.stop(now + 0.055);
+  }
 }

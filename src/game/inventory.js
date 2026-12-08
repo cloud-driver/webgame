@@ -64,6 +64,15 @@ export class Inventory {
     this.slots[9] = createStack(ITEM.BOAT, 1);
     this.slots[10] = createStack(ITEM.WATER_BUCKET, 1);
     this.slots[11] = createStack(ITEM.WATER_BUCKET, 1);
+    this.slots[12] = createStack(BLOCK.FURNACE, 1);
+    this.slots[13] = createStack(BLOCK.REDSTONE_WIRE, 16);
+    this.slots[14] = createStack(BLOCK.LEVER_OFF, 2);
+    this.slots[15] = createStack(BLOCK.REDSTONE_LAMP_OFF, 2);
+    this.slots[16] = createStack(BLOCK.PRESSURE_PLATE, 2);
+    this.slots[17] = createStack(BLOCK.WOOD_DOOR_CLOSED, 2);
+    this.slots[18] = createStack(BLOCK.SAND, 16);
+    this.slots[19] = createStack(ITEM.COAL, 8);
+    this.slots[20] = createStack(BLOCK.IRON_ORE, 4);
     this.activeSlot = 0;
     this.scheduleSave();
   }

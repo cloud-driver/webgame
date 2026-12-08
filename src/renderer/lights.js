@@ -94,17 +94,29 @@ export class LightManager {
       if (d2 > maxDist2) continue;
 
       const phase = x * 3.1 + z * 5.7;
-      const flicker = lb.id === BLOCK.TORCH
+      const isTorch = lb.id === BLOCK.TORCH;
+      const isFurnace = lb.id === BLOCK.FURNACE_LIT;
+      const isRedTorch = lb.id === BLOCK.REDSTONE_TORCH;
+      const isLamp = lb.id === BLOCK.REDSTONE_LAMP_ON;
+
+      const flicker = (isTorch || isFurnace)
         ? (0.92 + 0.09 * Math.sin(time * 11.0 + phase) + 0.05 * Math.cos(time * 19.0 + phase * 1.3))
         : 1.0;
 
+      let radius = 14.0, r = 1.0, g = 0.66, b = 0.24, intensity = 1.65;
+      if (lb.id === BLOCK.GLOWSTONE || isLamp) {
+        radius = 17.0; r = 1.0; g = 0.86; b = 0.48; intensity = 1.85;
+      } else if (isFurnace) {
+        radius = 13.5; r = 1.0; g = 0.52; b = 0.16; intensity = 1.55;
+      } else if (isRedTorch) {
+        radius = 9.5; r = 1.0; g = 0.18; b = 0.12; intensity = 1.15;
+      }
+
       list.push({
         x, y, z,
-        radius: lb.id === BLOCK.GLOWSTONE ? 16.5 : 14.0,
-        r: 1.0,
-        g: lb.id === BLOCK.GLOWSTONE ? 0.85 : 0.66,
-        b: lb.id === BLOCK.GLOWSTONE ? 0.46 : 0.24,
-        intensity: (lb.id === BLOCK.GLOWSTONE ? 1.75 : 1.65) * flicker,
+        radius,
+        r, g, b,
+        intensity: intensity * flicker,
         dist2: d2,
       });
     }

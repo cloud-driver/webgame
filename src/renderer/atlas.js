@@ -607,6 +607,186 @@ export function createTextureAtlas() {
     });
   }
 
+  // 44: Furnace Top (smooth chiselled stone border + inner slab)
+  {
+    const rng = makeRng(144);
+    fillTile(ctx, TEX.FURNACE_TOP, (x, y) => {
+      const n = (rng() - 0.5) * 14;
+      const border = x === 0 || x === 15 || y === 0 || y === 15;
+      const seam = x === 2 || x === 13 || y === 2 || y === 13;
+      const base = border ? 86 : (seam ? 98 : 122);
+      return [base + n, base + n, base + 2 + n, 255];
+    });
+  }
+
+  // 45: Furnace Side (stacked stonework)
+  {
+    const rng = makeRng(145);
+    fillTile(ctx, TEX.FURNACE_SIDE, (x, y) => {
+      const n = (rng() - 0.5) * 16;
+      const mortar = y === 4 || y === 10 || ((x + (y > 4 ? 4 : 0)) % 8 === 0);
+      const base = mortar ? 76 : 114;
+      return [base + n, base + n, base + 2 + n, 255];
+    });
+  }
+
+  // 46: Furnace Front (Unlit dark hearth + upper vent)
+  {
+    const rng = makeRng(146);
+    fillTile(ctx, TEX.FURNACE_FRONT, (x, y) => {
+      const n = (rng() - 0.5) * 14;
+      const topSlot = x >= 3 && x <= 12 && y >= 3 && y <= 6;
+      const fireBox = x >= 4 && x <= 11 && y >= 10 && y <= 14;
+      if (topSlot || fireBox) return [28 + n * 0.4, 28 + n * 0.4, 32 + n * 0.4, 255];
+      const rim = (x >= 2 && x <= 13 && (y === 2 || y === 7 || y === 9 || y === 15));
+      const base = rim ? 84 : 118;
+      return [base + n, base + n, base + 2 + n, 255];
+    });
+  }
+
+  // 47: Furnace Front (Lit blazing orange-gold fire!)
+  {
+    const rng = makeRng(147);
+    fillTile(ctx, TEX.FURNACE_FRONT_LIT, (x, y) => {
+      const n = (rng() - 0.5) * 16;
+      const topSlot = x >= 3 && x <= 12 && y >= 3 && y <= 6;
+      const fireBox = x >= 4 && x <= 11 && y >= 10 && y <= 14;
+      if (topSlot) return [54 + n * 0.5, 32 + n * 0.4, 24 + n * 0.3, 255];
+      if (fireBox) {
+        if (y >= 12 && x >= 6 && x <= 9) return [255, 242 + n * 0.4, 128 + n, 255];
+        if (y >= 11 && x >= 5 && x <= 10) return [255, 162 + n, 38 + n * 0.4, 255];
+        return [226 + n, 74 + n * 0.6, 20, 255];
+      }
+      const rim = (x >= 2 && x <= 13 && (y === 2 || y === 7 || y === 9 || y === 15));
+      const base = rim ? 86 : 118;
+      return [base + n, base + n * 0.95, base + n * 0.9, 255];
+    });
+  }
+
+  // 48: Redstone Ore (stone flecked with bright crimson crystals)
+  {
+    const rng = makeRng(148);
+    const specks = [[3, 4], [4, 4], [4, 5], [10, 3], [11, 3], [11, 4], [6, 10], [7, 10], [7, 11], [12, 11], [13, 12], [2, 12]];
+    fillTile(ctx, TEX.REDSTONE_ORE, (x, y) => {
+      const n = (rng() - 0.5) * 18;
+      for (const [sx, sy] of specks) {
+        if (x === sx && y === sy) return [230 + n * 0.5, 28 + n * 0.3, 28 + n * 0.3, 255];
+      }
+      const b = 122 + n;
+      return [b, b, b + 2, 255];
+    });
+  }
+
+  // 49: Redstone Wire Off (deep maroon dust)
+  {
+    const rng = makeRng(149);
+    fillTile(ctx, TEX.REDSTONE_WIRE_OFF, () => {
+      const n = (rng() - 0.5) * 16;
+      return [112 + n, 18 + n * 0.3, 18 + n * 0.3, 255];
+    });
+  }
+
+  // 50: Redstone Wire On (vivid glowing crimson-orange dust!)
+  {
+    const rng = makeRng(150);
+    fillTile(ctx, TEX.REDSTONE_WIRE_ON, () => {
+      const n = (rng() - 0.5) * 20;
+      return [255, 42 + n * 0.5, 24 + n * 0.3, 255];
+    });
+  }
+
+  // 51: Redstone Torch On (glowing crimson crystal head)
+  {
+    const rng = makeRng(151);
+    fillTile(ctx, TEX.REDSTONE_TORCH_ON, (x, y) => {
+      const n = (rng() - 0.5) * 16;
+      const core = x >= 5 && x <= 10 && y >= 5 && y <= 10;
+      return core ? [255, 160 + n, 120 + n, 255] : [235 + n * 0.5, 26, 22, 255];
+    });
+  }
+
+  // 52: Redstone Torch Off (dim dark red crystal)
+  {
+    const rng = makeRng(152);
+    fillTile(ctx, TEX.REDSTONE_TORCH_OFF, () => {
+      const n = (rng() - 0.5) * 12;
+      return [88 + n, 22, 22, 255];
+    });
+  }
+
+  // 53: Lever Icon / Handle texture
+  {
+    const rng = makeRng(153);
+    fillTile(ctx, TEX.LEVER, (x, y) => {
+      const n = (rng() - 0.5) * 14;
+      if (y >= 11 && x >= 4 && x <= 11) return [116 + n, 116 + n, 120 + n, 255];
+      if (x >= 7 && x <= 8 && y >= 3 && y <= 11) return [156 + n, 116 + n * 0.7, 66 + n * 0.5, 255];
+      return [0, 0, 0, 0];
+    });
+  }
+
+  // 54: Redstone Lamp Off (dark bronze framed glass)
+  {
+    const rng = makeRng(154);
+    fillTile(ctx, TEX.REDSTONE_LAMP_OFF, (x, y) => {
+      const n = (rng() - 0.5) * 12;
+      const frame = x <= 1 || x >= 14 || y <= 1 || y >= 14 || x === y || x + y === 15;
+      if (frame) return [64 + n, 40 + n * 0.6, 26 + n * 0.4, 255];
+      return [112 + n, 76 + n * 0.7, 48 + n * 0.5, 255];
+    });
+  }
+
+  // 55: Redstone Lamp On (warm luminous golden-amber lantern!)
+  {
+    const rng = makeRng(155);
+    fillTile(ctx, TEX.REDSTONE_LAMP_ON, (x, y) => {
+      const n = (rng() - 0.5) * 12;
+      const frame = x <= 1 || x >= 14 || y <= 1 || y >= 14;
+      if (frame) return [142 + n, 88 + n * 0.6, 40 + n * 0.4, 255];
+      const inner = x >= 4 && x <= 11 && y >= 4 && y <= 11;
+      if (inner) return [255, 238 + n * 0.4, 172 + n, 255];
+      return [246 + n * 0.4, 188 + n * 0.6, 94 + n * 0.5, 255];
+    });
+  }
+
+  // 56: Oak Wood Door Top (upper half with dual recessed window panes)
+  {
+    const rng = makeRng(156);
+    fillTile(ctx, TEX.WOOD_DOOR, (x, y) => {
+      const n = (rng() - 0.5) * 12;
+      const win = ((x >= 3 && x <= 6) || (x >= 9 && x <= 12)) && y >= 3 && y <= 11;
+      if (win) return [196, 226, 240, 105];
+      const border = x <= 1 || x >= 14 || y <= 1 || y === 14 || y === 15 || x === 7 || x === 8;
+      const b = border ? 124 : 164;
+      return [b + n, b * 0.76 + n * 0.7, b * 0.46 + n * 0.5, 255];
+    });
+  }
+
+  // 57: Oak Wood Door Bottom (solid paneled lower half with iron latch handle)
+  {
+    const rng = makeRng(157);
+    fillTile(ctx, TEX.WOOD_DOOR_BOTTOM, (x, y) => {
+      const n = (rng() - 0.5) * 12;
+      const handle = x >= 11 && x <= 13 && y >= 1 && y <= 3;
+      if (handle) return [54, 58, 66, 255];
+      const panel = ((x >= 3 && x <= 6) || (x >= 9 && x <= 12)) && y >= 4 && y <= 12;
+      const border = x <= 1 || x >= 14 || y <= 1 || y >= 14 || x === 7 || x === 8;
+      const b = border ? 122 : (panel ? 148 : 166);
+      return [b + n, b * 0.76 + n * 0.7, b * 0.46 + n * 0.5, 255];
+    });
+  }
+
+  // 58: Bed Foot Blanket Top (pure crimson quilt with subtle woven trim for 2-block-long bed foot half)
+  {
+    const rng = makeRng(158);
+    fillTile(ctx, TEX.BED_BLANKET, (x, y) => {
+      const n = (rng() - 0.5) * 12;
+      const fold = (x === 0 || x === 15 || y === 0 || y === 15) ? -22 : 0;
+      const stitch = ((x === 3 || x === 12) && y % 2 === 0) ? 10 : 0;
+      return [198 + n + fold + stitch, 36 + n * 0.4 + fold * 0.4, 38 + n * 0.4 + fold * 0.4, 255];
+    });
+  }
+
   return canvas;
 }
 
@@ -653,6 +833,57 @@ export function createBlockIcon(atlasCanvas, blockId) {
     ctx.drawImage(fCanvas, 0, 0);
     ctx.restore();
   };
+
+  // Custom 2D pixel icons for thin/special redstone & door blocks
+  if (blockId === BLOCK.REDSTONE_WIRE) {
+    ctx.fillStyle = '#dc2626';
+    ctx.fillRect(18, 12, 12, 24);
+    ctx.fillRect(12, 18, 24, 12);
+    ctx.fillStyle = '#f87171';
+    ctx.fillRect(20, 16, 8, 16);
+    ctx.fillRect(16, 20, 16, 8);
+    ctx.fillStyle = '#fecaca';
+    ctx.fillRect(21, 21, 6, 6);
+    return c.toDataURL();
+  }
+  if (blockId === BLOCK.REDSTONE_TORCH || blockId === BLOCK.REDSTONE_TORCH_OFF) {
+    ctx.fillStyle = '#7a5229';
+    ctx.fillRect(21, 18, 6, 22);
+    ctx.fillStyle = blockId === BLOCK.REDSTONE_TORCH ? '#ef4444' : '#7f1d1d';
+    ctx.fillRect(18, 10, 12, 10);
+    if (blockId === BLOCK.REDSTONE_TORCH) {
+      ctx.fillStyle = '#fca5a5';
+      ctx.fillRect(21, 12, 6, 5);
+    }
+    return c.toDataURL();
+  }
+  if (blockId === BLOCK.LEVER_OFF || blockId === BLOCK.LEVER_ON) {
+    ctx.fillStyle = '#737373';
+    ctx.fillRect(14, 30, 20, 10);
+    ctx.fillStyle = '#a3a3a3';
+    ctx.fillRect(16, 30, 16, 4);
+    ctx.fillStyle = '#8b5a2b';
+    for (let i = 0; i < 6; i++) ctx.fillRect(22 + i * 2, 28 - i * 3, 5, 5);
+    ctx.fillStyle = '#ef4444';
+    ctx.fillRect(32, 10, 6, 6);
+    return c.toDataURL();
+  }
+  if (blockId === BLOCK.PRESSURE_PLATE) {
+    drawFace(def.textures.top, [1.15, 0.57, -1.15, 0.57, 24, 24], 1.0);
+    drawFace(def.textures.side, [1.15, 0.57, 0, 0.25, 5.6, 33.1], 0.82);
+    drawFace(def.textures.side, [1.15, -0.57, 0, 0.25, 24, 42.2], 0.65);
+    return c.toDataURL();
+  }
+  if (blockId === BLOCK.WOOD_DOOR_CLOSED || blockId === BLOCK.WOOD_DOOR_OPEN) {
+    // Render full 2-tall door icon (top window half + bottom paneled half)
+    const sxT = (TEX.WOOD_DOOR % ATLAS_TILES) * TILE_SIZE;
+    const syT = Math.floor(TEX.WOOD_DOOR / ATLAS_TILES) * TILE_SIZE;
+    const sxB = (TEX.WOOD_DOOR_BOTTOM % ATLAS_TILES) * TILE_SIZE;
+    const syB = Math.floor(TEX.WOOD_DOOR_BOTTOM / ATLAS_TILES) * TILE_SIZE;
+    ctx.drawImage(atlasCanvas, sxT, syT, TILE_SIZE, TILE_SIZE, 13, 3, 22, 21);
+    ctx.drawImage(atlasCanvas, sxB, syB, TILE_SIZE, TILE_SIZE, 13, 24, 22, 21);
+    return c.toDataURL();
+  }
 
   if (blockId === BLOCK.BED) {
     // Half-height 3D bed icon

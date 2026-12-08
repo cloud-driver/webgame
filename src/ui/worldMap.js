@@ -1,13 +1,19 @@
 // Low-Overhead Tile-Cached Interactive World Map (Zero cost when closed, time-sliced progressive tile generation)
 import { BLOCK } from '../world/blocks.js';
 import { SEA_LEVEL } from '../world/world.js';
-import { getVillageInRegion, getLandmarkInRegion } from '../world/structures.js';
+import { getVillageInRegion, getLandmarkInRegion, VILLAGE_GRID, LANDMARK_GRID } from '../world/structures.js';
 
-const TILE_BLOCKS = 64;     // Each cached map tile covers 64x64 world blocks
-const STEP = 2;             // 1 pixel = 2x2 blocks -> 32x32 px per tile (4x fewer noise evals!)
-const TILE_PX = TILE_BLOCKS / STEP; // 32
-const MAX_CACHED_TILES = 180;
-const FRAME_BUDGET_MS = 4.5; // Max CPU budget per frame for generating missing tiles
+const TILE_PX = 32; // Fixed 32x32 px per cached tile across all LOD levels (only ~4 KB/tile)
+// Multi-LOD pyramid: halves tile count per axis as user zooms out (prevents cache thrashing & cuts CPU 4x-16x!)
+const LOD_LEVELS = [
+  { lod: 0, step: 2, tileBlocks: 64 },  // zoom >= 0.85 (2 blocks/px, crisp close-up)
+  { lod: 1, step: 4, tileBlocks: 128 }, // 0.42 <= zoom < 0.85 (4 blocks/px, regional)
+  { lod: 2, step: 8, tileBlocks: 256 }, // zoom < 0.42 (8 blocks/px, continental overview)
+];
+const MIN_ZOOM = 0.25;
+const MAX_ZOOM = 4.0;
+const BASE_MAX_CACHED_TILES = 640; // ~2.5 MB; dynamically raised above visibleTileCount so visible tiles NEVER thrash
+const FRAME_BUDGET_MS = 5.5;       // Smooth progressive generation budget per animation frame
 
 const BLOCK_MAP_COLORS = {
   [BLOCK.GRASS]: [92, 160, 62],
@@ -50,11 +56,12 @@ export class WorldMap {
     // View state in world coordinates
     this.centerX = 0;
     this.centerZ = 0;
-    this.zoom = 1.5; // screen px per world block (range: 0.4 .. 4.0)
+    this.zoom = 1.5; // screen px per world block (range: MIN_ZOOM .. MAX_ZOOM)
 
-    // Tile cache: "tx,tz" -> { canvas, hasLoadedChunks, chunkVersion }
+    // Multi-LOD tile cache: "lod:tx,tz" -> { canvas, lod, tx, tz, usedLoadedChunk, chunkVersion, lastUsed }
     this.tileCache = new Map();
     this.cachedSeed = null;
+    this._frameTick = 0;
     this._rafId = null;
     this._world = null;
     this._player = null;
@@ -155,11 +162,11 @@ export class WorldMap {
     });
 
     this.elBtnZoomIn?.addEventListener('click', () => {
-      this.zoom = Math.min(4.0, this.zoom * 1.35);
+      this.zoom = Math.min(MAX_ZOOM, this.zoom * 1.35);
     });
 
     this.elBtnZoomOut?.addEventListener('click', () => {
-      this.zoom = Math.max(0.45, this.zoom / 1.35);
+      this.zoom = Math.max(MIN_ZOOM, this.zoom / 1.35);
     });
 
     if (!this.canvas) return;
@@ -169,7 +176,7 @@ export class WorldMap {
       e.preventDefault();
       const [wxBefore, wzBefore, sx, sy] = this.screenToWorld(e.clientX, e.clientY);
       const factor = e.deltaY < 0 ? 1.18 : 1 / 1.18;
-      this.zoom = Math.max(0.45, Math.min(4.0, this.zoom * factor));
+      this.zoom = Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, this.zoom * factor));
       const rect = this.canvas.getBoundingClientRect();
       this.centerX = wxBefore - (sx - rect.width * 0.5) / this.zoom;
       this.centerZ = wzBefore - (sy - rect.height * 0.5) / this.zoom;
@@ -187,10 +194,12 @@ export class WorldMap {
       const [wx, wz, sx, sy] = this.screenToWorld(clientX, clientY);
       this._cursorWorld = [Math.floor(wx), Math.floor(wz)];
 
-      // Check marker hover
+      // Check marker hover (reverse order so top-most / hovered marker wins)
+      const hitRad = Math.max(10, this.getMarkerRadius(false) + 4);
       let hovered = null;
-      for (const m of this._markers) {
-        if (Math.hypot(sx - m.sx, sy - m.sy) <= 15) {
+      for (let i = this._markers.length - 1; i >= 0; i--) {
+        const m = this._markers[i];
+        if (Math.hypot(sx - m.sx, sy - m.sy) <= hitRad) {
           hovered = m;
           break;
         }
@@ -216,8 +225,10 @@ export class WorldMap {
       this._dragging = false;
       if (wasClick) {
         const [, , sx, sy] = this.screenToWorld(clientX, clientY);
-        for (const m of this._markers) {
-          if (Math.hypot(sx - m.sx, sy - m.sy) <= 16 && m.teleportable) {
+        const hitRad = Math.max(11, this.getMarkerRadius(false) + 5);
+        for (let i = this._markers.length - 1; i >= 0; i--) {
+          const m = this._markers[i];
+          if (Math.hypot(sx - m.sx, sy - m.sy) <= hitRad && m.teleportable) {
             this.callbacks.onTeleportMarker?.(m);
             return;
           }
@@ -264,31 +275,48 @@ export class WorldMap {
     }
   }
 
+  getActiveLod() {
+    if (this.zoom >= 0.85) return LOD_LEVELS[0];
+    if (this.zoom >= 0.42) return LOD_LEVELS[1];
+    return LOD_LEVELS[2];
+  }
+
+  getMarkerRadius(isHov) {
+    if (this.zoom >= 0.85) return isHov ? 13 : 10.5;
+    if (this.zoom >= 0.45) return isHov ? 12 : 8.5;
+    return isHov ? 11.5 : 6.8;
+  }
+
   /**
-   * Generates a single 32x32 px offscreen tile covering 64x64 world blocks.
+   * Generates a single 32x32 px offscreen tile for the requested LOD level.
    * Uses loaded chunk heightmaps directly when available (zero noise cost + shows builds),
    * and lightweight 2D height/biome shading for unexplored distant terrain!
    */
-  generateTile(world, tx, tz) {
-    const c = document.createElement('canvas');
-    c.width = TILE_PX;
-    c.height = TILE_PX;
+  generateTile(world, lodInfo, tx, tz, maxCacheLimit) {
+    const { lod, step, tileBlocks } = lodInfo;
+    const key = `${lod}:${tx},${tz}`;
+    const existing = this.tileCache.get(key);
+    const c = existing ? existing.canvas : document.createElement('canvas');
+    if (!existing) {
+      c.width = TILE_PX;
+      c.height = TILE_PX;
+    }
     const tctx = c.getContext('2d');
     const img = tctx.createImageData(TILE_PX, TILE_PX);
     const data = img.data;
 
-    const baseX = tx * TILE_BLOCKS;
-    const baseZ = tz * TILE_BLOCKS;
+    const baseX = tx * tileBlocks;
+    const baseZ = tz * tileBlocks;
     let usedLoadedChunk = false;
 
     for (let pz = 0; pz < TILE_PX; pz++) {
-      const wz = baseZ + pz * STEP;
+      const wz = baseZ + pz * step;
       const cz = wz >> 4;
       const lz = wz & 15;
       let prevH = -1;
 
       for (let px = 0; px < TILE_PX; px++) {
-        const wx = baseX + px * STEP;
+        const wx = baseX + px * step;
         const cx = wx >> 4;
         const lx = wx & 15;
         const chunk = world.getChunk(cx, cz);
@@ -336,24 +364,88 @@ export class WorldMap {
 
     tctx.putImageData(img, 0, 0);
 
-    // LRU eviction to keep memory footprint tiny (< 2 MB)
-    if (this.tileCache.size >= MAX_CACHED_TILES) {
-      const oldestKey = this.tileCache.keys().next().value;
-      this.tileCache.delete(oldestKey);
-    }
-
     const entry = {
       canvas: c,
+      lod,
+      tx,
+      tz,
       usedLoadedChunk,
       chunkVersion: world.chunkVersion,
+      lastUsed: this._frameTick,
     };
-    this.tileCache.set(`${tx},${tz}`, entry);
+
+    // Refresh LRU order (delete + set moves key to newest position in O(1))
+    if (existing) this.tileCache.delete(key);
+    this.tileCache.set(key, entry);
+
+    // Safe LRU eviction: NEVER evict any tile used during the current frame!
+    if (this.tileCache.size > maxCacheLimit) {
+      for (const [oldKey, oldEntry] of this.tileCache) {
+        if (this.tileCache.size <= maxCacheLimit) break;
+        if (oldEntry.lastUsed === this._frameTick) continue;
+        this.tileCache.delete(oldKey);
+      }
+    }
+
     return entry;
+  }
+
+  /**
+   * Draws an already-cached coarser parent or finer child LOD tile as an instant zero-flash
+   * fallback while the target LOD tile is streaming in progressively!
+   */
+  drawFallbackTile(ctx, lod, tx, tz, sx0, sy0, sw, sh) {
+    // 1. Try coarser parent LOD(s) (instant crop when zooming in)
+    for (let pLod = lod + 1; pLod < LOD_LEVELS.length; pLod++) {
+      const shift = pLod - lod;
+      const scale = 1 << shift;
+      const ptx = Math.floor(tx / scale);
+      const ptz = Math.floor(tz / scale);
+      const parent = this.tileCache.get(`${pLod}:${ptx},${ptz}`);
+      if (parent) {
+        const subX = ((tx % scale) + scale) % scale;
+        const subZ = ((tz % scale) + scale) % scale;
+        const srcSize = TILE_PX / scale;
+        ctx.drawImage(
+          parent.canvas,
+          subX * srcSize, subZ * srcSize, srcSize, srcSize,
+          sx0, sy0, sw, sh
+        );
+        return true;
+      }
+    }
+
+    // 2. Try finer child LOD (2x2 sub-tiles when zooming out)
+    if (lod > 0) {
+      const cLod = lod - 1;
+      let drewAny = false;
+      const halfW = sw * 0.5;
+      const halfH = sh * 0.5;
+      for (let dz = 0; dz < 2; dz++) {
+        for (let dx = 0; dx < 2; dx++) {
+          const child = this.tileCache.get(`${cLod}:${tx * 2 + dx},${tz * 2 + dz}`);
+          if (child) {
+            ctx.drawImage(
+              child.canvas,
+              Math.floor(sx0 + dx * halfW),
+              Math.floor(sy0 + dz * halfH),
+              Math.ceil(halfW),
+              Math.ceil(halfH)
+            );
+            drewAny = true;
+          }
+        }
+      }
+      if (drewAny) return true;
+    }
+
+    return false;
   }
 
   render() {
     if (!this.ctx || !this._world || !this._player) return;
     this.resizeCanvas();
+    this._frameTick++;
     const ctx = this.ctx;
     const world = this._world;
     const player = this._player;
@@ -375,81 +467,125 @@ export class WorldMap {
     const minWZ = this.centerZ - halfH;
     const maxWZ = this.centerZ + halfH;
 
-    const minTX = Math.floor(minWX / TILE_BLOCKS);
-    const maxTX = Math.floor(maxWX / TILE_BLOCKS);
-    const minTZ = Math.floor(minWZ / TILE_BLOCKS);
-    const maxTZ = Math.floor(maxWZ / TILE_BLOCKS);
+    const lodInfo = this.getActiveLod();
+    const { lod, tileBlocks } = lodInfo;
+    const minTX = Math.floor(minWX / tileBlocks);
+    const maxTX = Math.floor(maxWX / tileBlocks);
+    const minTZ = Math.floor(minWZ / tileBlocks);
+    const maxTZ = Math.floor(maxWZ / tileBlocks);
 
-    const tileScreenSize = TILE_BLOCKS * this.zoom;
-    const startTime = performance.now();
-    ctx.imageSmoothingEnabled = false;
+    const visibleTileCount = (maxTX - minTX + 1) * (maxTZ - minTZ + 1);
+    const maxCacheLimit = Math.max(BASE_MAX_CACHED_TILES, visibleTileCount + 160);
+    const tileScreenSize = tileBlocks * this.zoom;
+    const centerTX = this.centerX / tileBlocks - 0.5;
+    const centerTZ = this.centerZ / tileBlocks - 0.5;
 
+    // Pass 1: Touch all currently cached visible tiles (protect from LRU eviction) & collect missing/stale tiles
+    const pending = [];
     for (let tz = minTZ; tz <= maxTZ; tz++) {
       for (let tx = minTX; tx <= maxTX; tx++) {
-        const key = `${tx},${tz}`;
-        let entry = this.tileCache.get(key);
-
-        // Refresh only tiles overlapping currently loaded chunks when chunks changed
-        const needsRefresh = !entry || (entry.usedLoadedChunk && entry.chunkVersion !== world.chunkVersion);
-        if (needsRefresh && (performance.now() - startTime) < FRAME_BUDGET_MS) {
-          entry = this.generateTile(world, tx, tz);
-        }
-
-        const sx = (tx * TILE_BLOCKS - this.centerX) * this.zoom + cssW * 0.5;
-        const sy = (tz * TILE_BLOCKS - this.centerZ) * this.zoom + cssH * 0.5;
-
+        const key = `${lod}:${tx},${tz}`;
+        const entry = this.tileCache.get(key);
         if (entry) {
-          ctx.drawImage(entry.canvas, sx, sy, tileScreenSize + 0.6, tileScreenSize + 0.6);
-        } else {
-          // Subtle placeholder grid while progressive tile streams in next frame
+          entry.lastUsed = this._frameTick;
+          // Refresh LRU recency in O(1)
+          this.tileCache.delete(key);
+          this.tileCache.set(key, entry);
+        }
+        const needsRefresh = !entry || (entry.usedLoadedChunk && entry.chunkVersion !== world.chunkVersion);
+        if (needsRefresh) {
+          const ddx = tx - centerTX;
+          const ddz = tz - centerTZ;
+          pending.push({ tx, tz, dist2: ddx * ddx + ddz * ddz });
+        }
+      }
+    }
+
+    // Pass 2: Generate missing/stale tiles center-out within frame CPU budget (always at least 1 tile/frame)
+    if (pending.length > 0) {
+      pending.sort((a, b) => a.dist2 - b.dist2);
+      const startTime = performance.now();
+      for (let i = 0; i < pending.length; i++) {
+        if (i > 0 && (performance.now() - startTime) >= FRAME_BUDGET_MS) break;
+        this.generateTile(world, lodInfo, pending[i].tx, pending[i].tz, maxCacheLimit);
+      }
+    }
+
+    // Pass 3: Blit visible tiles pixel-snapped (zero seams, zero black flashes via LOD fallback)
+    ctx.imageSmoothingEnabled = false;
+    for (let tz = minTZ; tz <= maxTZ; tz++) {
+      const syRaw = (tz * tileBlocks - this.centerZ) * this.zoom + cssH * 0.5;
+      const sy0 = Math.floor(syRaw);
+      const sh = Math.ceil(syRaw + tileScreenSize) - sy0;
+      for (let tx = minTX; tx <= maxTX; tx++) {
+        const sxRaw = (tx * tileBlocks - this.centerX) * this.zoom + cssW * 0.5;
+        const sx0 = Math.floor(sxRaw);
+        const sw = Math.ceil(sxRaw + tileScreenSize) - sx0;
+
+        const entry = this.tileCache.get(`${lod}:${tx},${tz}`);
+        if (entry) {
+          ctx.drawImage(entry.canvas, sx0, sy0, sw, sh);
+        } else if (!this.drawFallbackTile(ctx, lod, tx, tz, sx0, sy0, sw, sh)) {
           ctx.fillStyle = '#162033';
-          ctx.fillRect(sx, sy, tileScreenSize, tileScreenSize);
-          ctx.strokeStyle = 'rgba(148,163,184,0.12)';
-          ctx.strokeRect(sx, sy, tileScreenSize, tileScreenSize);
+          ctx.fillRect(sx0, sy0, sw, sh);
+          ctx.strokeStyle = 'rgba(148,163,184,0.10)';
+          ctx.strokeRect(sx0 + 0.5, sy0 + 0.5, Math.max(0, sw - 1), Math.max(0, sh - 1));
         }
       }
     }
 
     // Collect & draw Villages + Explorable Landmarks + Bed Spawn within visible bounds
     this._markers.length = 0;
+    const baseRad = this.getMarkerRadius(false);
+    const hovRad = this.getMarkerRadius(true);
+    let hoveredDrawItem = null;
+
+    const renderMarkerBadge = (m, isHov) => {
+      const rad = isHov ? hovRad : baseRad;
+      ctx.beginPath();
+      ctx.arc(m.sx, m.sy, rad, 0, Math.PI * 2);
+      ctx.fillStyle = m.bgColor;
+      ctx.fill();
+      ctx.lineWidth = isHov ? 2.4 : (this.zoom < 0.45 ? 1.2 : 1.6);
+      ctx.strokeStyle = m.borderColor;
+      ctx.stroke();
+
+      const iconPx = isHov ? 13 : (this.zoom >= 0.85 ? 11 : (this.zoom >= 0.45 ? 9.5 : 8));
+      ctx.font = `${iconPx}px sans-serif`;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(m.icon, m.sx, m.sy + 0.5);
+
+      if (this.zoom >= 0.85 || isHov) {
+        ctx.font = '600 10px -apple-system, BlinkMacSystemFont, "PingFang TC", sans-serif';
+        const tw = ctx.measureText(m.label).width;
+        ctx.fillStyle = 'rgba(10, 14, 24, 0.82)';
+        ctx.fillRect(m.sx - tw * 0.5 - 4, m.sy + rad + 2, tw + 8, 14);
+        ctx.fillStyle = '#f8fafc';
+        ctx.fillText(m.label, m.sx, m.sy + rad + 9);
+      }
+    };
 
     const drawMarker = (wx, wz, icon, label, bgColor, borderColor, teleportable = true, extra = null) => {
       const sx = (wx - this.centerX) * this.zoom + cssW * 0.5;
       const sy = (wz - this.centerZ) * this.zoom + cssH * 0.5;
       if (sx < -24 || sx > cssW + 24 || sy < -24 || sy > cssH + 24) return;
-      const m = { wx, wz, sx, sy, icon, label, teleportable, extra };
+      const m = { wx, wz, sx, sy, icon, label, bgColor, borderColor, teleportable, extra };
       this._markers.push(m);
 
       const isHov = this._hoveredMarker && this._hoveredMarker.wx === wx && this._hoveredMarker.wz === wz;
-      const rad = isHov ? 13 : 10.5;
-      ctx.beginPath();
-      ctx.arc(sx, sy, rad, 0, Math.PI * 2);
-      ctx.fillStyle = bgColor;
-      ctx.fill();
-      ctx.lineWidth = isHov ? 2.5 : 1.6;
-      ctx.strokeStyle = borderColor;
-      ctx.stroke();
-
-      ctx.font = isHov ? '13px sans-serif' : '11px sans-serif';
-      ctx.textAlign = 'center';
-      ctx.textBaseline = 'middle';
-      ctx.fillText(icon, sx, sy + 0.5);
-
-      if (this.zoom >= 0.85 || isHov) {
-        ctx.font = '600 10px -apple-system, BlinkMacSystemFont, "PingFang TC", sans-serif';
-        const tw = ctx.measureText(label).width;
-        ctx.fillStyle = 'rgba(10, 14, 24, 0.78)';
-        ctx.fillRect(sx - tw * 0.5 - 4, sy + rad + 2, tw + 8, 14);
-        ctx.fillStyle = '#f8fafc';
-        ctx.fillText(label, sx, sy + rad + 9);
+      if (isHov) {
+        hoveredDrawItem = m; // Defer so hovered marker always renders cleanly on top!
+      } else {
+        renderMarkerBadge(m, false);
       }
     };
 
-    // 1. Villages in visible 128x128 regions
-    const minVRx = Math.floor(minWX / 128) - 1;
-    const maxVRx = Math.floor(maxWX / 128) + 1;
-    const minVRz = Math.floor(minWZ / 128) - 1;
-    const maxVRz = Math.floor(maxWZ / 128) + 1;
+    // 1. Villages in visible regions
+    const minVRx = Math.floor(minWX / VILLAGE_GRID) - 1;
+    const maxVRx = Math.floor(maxWX / VILLAGE_GRID) + 1;
+    const minVRz = Math.floor(minWZ / VILLAGE_GRID) - 1;
+    const maxVRz = Math.floor(maxWZ / VILLAGE_GRID) + 1;
     for (let rz = minVRz; rz <= maxVRz; rz++) {
       for (let rx = minVRx; rx <= maxVRx; rx++) {
         const v = getVillageInRegion(world, rx, rz, SEA_LEVEL);
@@ -459,11 +595,11 @@ export class WorldMap {
       }
     }
 
-    // 2. Wild Explorable Landmarks in visible 96x96 regions
-    const minLRx = Math.floor(minWX / 96) - 1;
-    const maxLRx = Math.floor(maxWX / 96) + 1;
-    const minLRz = Math.floor(minWZ / 96) - 1;
-    const maxLRz = Math.floor(maxWZ / 96) + 1;
+    // 2. Wild Explorable Landmarks in visible regions
+    const minLRx = Math.floor(minWX / LANDMARK_GRID) - 1;
+    const maxLRx = Math.floor(maxWX / LANDMARK_GRID) + 1;
+    const minLRz = Math.floor(minWZ / LANDMARK_GRID) - 1;
+    const maxLRz = Math.floor(maxWZ / LANDMARK_GRID) + 1;
     for (let rz = minLRz; rz <= maxLRz; rz++) {
       for (let rx = minLRx; rx <= maxLRx; rx++) {
         const lm = getLandmarkInRegion(world, rx, rz, SEA_LEVEL);
@@ -477,6 +613,11 @@ export class WorldMap {
     const bed = this._getBedSpawn?.();
     if (bed) {
       drawMarker(Math.floor(bed[0]), Math.floor(bed[2]), '🛏️', '重生床點', 'rgba(220, 38, 38, 0.9)', '#fee2e2', true, { kind: 'bed', pos: bed });
+    }
+
+    // Draw hovered marker last so its badge & tooltip never get occluded by neighbors
+    if (hoveredDrawItem) {
+      renderMarkerBadge(hoveredDrawItem, true);
     }
 
     // 4. Player position & facing direction arrow
